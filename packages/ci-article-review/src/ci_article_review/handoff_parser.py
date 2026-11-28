@@ -57,6 +57,9 @@ PUB_HEADERS = [
     # A note about FINAL DRAFT, not data: nothing reads it. It is listed so the
     # section above it ends where it does, and does not carry the note along.
     "IMAGES AND ALT TEXT",
+    # Read by run_publish_pipeline: per-source archive overrides (see
+    # adapters/cms/citation_pairs.parse_overrides).
+    "ARCHIVE OVERRIDES",
     "DISPOSITION LOG",
     "FINAL DRAFT",
 ]
@@ -353,6 +356,7 @@ def parse_publication_handoff(text):
         # "Label:" this parser does not read. See _unread_labels.
         "unread_labels": unread_labels,
         "embeds": section("EMBEDS AND SPECIAL ELEMENTS"),
+        "archive_overrides": section("ARCHIVE OVERRIDES"),
         "disposition_log": section("DISPOSITION LOG"),
         "final_draft": section("FINAL DRAFT"),
     }

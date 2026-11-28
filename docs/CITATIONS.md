@@ -299,6 +299,8 @@ Deliberately not set: `email_result` and `wacz` (archive.org emails the account 
 
 Every concurrency number governing archiving was otherwise invented. Before submitting, the run asks: if the daily quota is exhausted, nothing is submitted and each citation says so with the quota figures — rather than the author reading a batch of failures. If fewer capture slots are free than the static ceiling, the batch narrows to match. A reading can only ever make the run *more* cautious; it never widens past the static bound, so a stale or wrong answer cannot make things worse. Without credentials the endpoint answers 401 and the run behaves exactly as before.
 
+**The publish gate.** `ci-review --publish-live` refuses a draft in which a cited address has no archive link beside it, written `<live URL> (archived: <archive URL>)`. A draft publish only warns. An archive link is a web.archive.org snapshot (it names its address, so it pairs wherever it sits) or a link on archive.ph and its mirrors (a short `archive.ph/AbC12` names nothing, so it must be the next address after the live one). A licence or Commons file link in a photo credit is not a source and needs no copy. To settle one address by hand, list it under `ARCHIVE OVERRIDES` in the publication handoff: `<live URL> | <archive URL>` for a copy you made yourself, or `<live URL> | none: <reason>` for a source that stays live-only. Code: `adapters/cms/citation_pairs.py`. Added after nine articles shipped without archive links (2026-11-28).
+
 **Reference list for publication.** Section 9 opens with every cited address, once each, in the order first cited, paired with its archive copy:
 
 ```

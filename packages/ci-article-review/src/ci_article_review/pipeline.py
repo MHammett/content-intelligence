@@ -6310,14 +6310,20 @@ def run_publish_pipeline(
         _suggest_seo_for_publish(pub_handoff, pub_config, config["api_keys"])
 
     wp.print_image_plan(image_plan)
-    # Said before the checklist asks for its yes, next to the images, so a draft
-    # whose sources lost their archive copies is not published by default.
+    # Refused, not just listed: a source with no archive link beside it is the
+    # gap that let nine articles ship without any (2026-11-28). A source settled
+    # by hand goes under ARCHIVE OVERRIDES in the handoff.
     _own_host = urlsplit(wp_config.get("site_url") or "").netloc
+    _overrides = citation_pairs.parse_overrides(pub_handoff.get("archive_overrides"))
     _unpaired = citation_pairs.describe_unpaired(
-        pub_handoff["final_draft"], own_hosts=[_own_host]
+        pub_handoff["final_draft"], own_hosts=[_own_host], overrides=_overrides
     )
+    if _unpaired and publish_live:
+        log.error("Not publishing live: " + _unpaired)
+        sys.exit(1)
     if _unpaired:
-        print("\n" + _unpaired + "\n")
+        print("\nWARNING (a live publish would refuse): " + _unpaired + "\n")
+
     confirmed = wp.print_checklist_and_confirm(wp_config)
     if not confirmed:
         sys.exit(0)

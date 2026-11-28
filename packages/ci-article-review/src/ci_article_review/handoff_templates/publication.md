@@ -104,6 +104,15 @@ coordinates, a map, a monitoring dashboard, a terminal with a hostname, a
 visible street sign or door number. Open each photo at full size and read what
 is actually in the frame before you publish it.]
 
+ARCHIVE OVERRIDES
+[Optional. The publish refuses a cited source that has no archive link beside it,
+written "<live URL> (archived: <archive URL>)". List here the ones you settled by
+hand, one per line:
+  <live URL> | <archive URL>          archived by hand, e.g. at archive.ph
+  <live URL> | none: <reason>         stays live-only on purpose
+A licence or Commons file link in a photo credit is not a source and needs no line.
+Delete this note and leave the section empty if there is nothing to list.]
+
 DISPOSITION LOG
 Consensus flags addressed: [count]
 Consensus flags dismissed: [count with brief reasoning]
