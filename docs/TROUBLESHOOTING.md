@@ -265,3 +265,7 @@ The preset overrides model names for configured providers only. If a provider ha
 
 **cost_preset overriding a model you explicitly set**  
 By design, `cost_preset` overrides model names. If you want to use a preset for reasoning flags and thoroughness but keep a specific model, remove `cost_preset:` and set `thoroughness:` plus per-model reasoning flags manually. See [CONFIGURATION.md](CONFIGURATION.md#reasoning-controls) for the individual flags.
+
+## A new post is missing from the sitemap
+
+Rank Math does not drop its sitemap cache when a post is saved through the REST API, which is how this tool publishes and how edits are made. `post-sitemap.xml` kept a `lastmod` of 2026-11-18 while three posts went up and eight were edited (found 2026-11-28; "Remove Rank Math Transients" does not touch it, and the cache code is sound for saves made in wp-admin). A change to any sitemap setting does clear it, so a live publish now flips Rank Math's "links per sitemap" between 200 and 201 (`wordpress.flush_sitemap_cache`) and prints a WARNING when that fails. To do it by hand after editing a post, run `uv run python tools/published_audit.py <site>` to see which posts are missing, then change that setting by one in Rank Math > Sitemap Settings. Reproduced and proved on the live site: a no-op REST save left the entry at its old date; the flush brought it to the new one.

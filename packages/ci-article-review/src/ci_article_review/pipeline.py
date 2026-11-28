@@ -6389,6 +6389,11 @@ def run_publish_pipeline(
         print(f"Type:     {result.get('post_type', 'post')}")
         print(f"Post URL: {result['post_url']}")
         print(f"Post ID:  {result['post_id']}")
+        if publish_live and result.get("sitemap_flushed") is False:
+            print(
+                "WARNING: the sitemap cache was NOT flushed, so this post may be "
+                f"missing from post-sitemap.xml: {result.get('sitemap_error')}"
+            )
         if publish_live:
             # Nothing submits a new post to Google: the sitemap lags (Rank Math
             # served a 2026-11-18 lastmod for posts published a week later) and
