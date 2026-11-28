@@ -107,7 +107,8 @@ is actually in the frame before you publish it.]
 ARCHIVE OVERRIDES
 [Optional. The publish refuses a cited source that has no archive link beside it,
 written "<live URL> (archived: <archive URL>)". List here the ones you settled by
-hand, one per line:
+hand, one per line (the document repository's archive-exceptions.md form,
+"- <live URL>: <reason>", is read too):
   <live URL> | <archive URL>          archived by hand, e.g. at archive.ph
   <live URL> | none: <reason>         stays live-only on purpose
 A licence or Commons file link in a photo credit is not a source and needs no line.

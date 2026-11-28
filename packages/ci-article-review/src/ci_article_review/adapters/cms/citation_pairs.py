@@ -95,8 +95,11 @@ def is_credit_url(url):
 def parse_overrides(section_text):
     """Read an ``ARCHIVE OVERRIDES`` section into ``{key: (kind, value)}``.
 
-    One address per line, ``<live URL> | <archive URL>`` or
-    ``<live URL> | none: <reason>``. ``kind`` is ``"archive"`` or ``"none"``;
+    One address per line, in either of two spellings. The handoff's own:
+    ``<live URL> | <archive URL>`` or ``<live URL> | none: <reason>``. And the
+    document repository's ``archive-exceptions.md`` line, so the same file can be
+    pasted across: ``- <live URL>: <reason>``, where a reason that is an archive
+    URL means a copy made by hand. ``kind`` is ``"archive"`` or ``"none"``;
     ``value`` is the archive URL or the reason. Lines that are not an address,
     and bracketed template notes, are skipped.
     """
@@ -105,15 +108,16 @@ def parse_overrides(section_text):
         line = line.strip().lstrip("-* ").strip()
         if not line or line.startswith("["):
             continue
-        live, sep, rest = line.partition("|")
-        live, rest = live.strip(), rest.strip()
-        if not sep or not _URL.fullmatch(live):
+        m = re.match(r"<?(https?://[^\s<>|]+?)>?\s*(?:\||:\s|\s[-–—]\s)\s*(.+)$", line)
+        if not m:
             continue
+        live, rest = m.group(1), m.group(2).strip()
         if rest.lower().startswith("none"):
-            reason = rest[4:].lstrip(": ").strip()
-            out[_key(live)] = ("none", reason)
+            out[_key(live)] = ("none", rest[4:].lstrip(": ").strip())
         elif _URL.fullmatch(rest) and is_archive_url(rest):
             out[_key(live)] = ("archive", rest)
+        elif not _URL.fullmatch(rest):
+            out[_key(live)] = ("none", rest)
     return out
 
 

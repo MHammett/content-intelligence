@@ -25,7 +25,18 @@ TEMPLATE = (
     / "archive_gate.py.tmpl"
 )
 SLUG = "an-article"
-DRAFT = b"Body [1] [2].\n\n## Sources\n\n1. A. https://example.com/a\n2. B. https://example.com/b\n"
+DRAFT = (
+    b"Body [1] [2].\n\n## Sources\n\n"
+    b"1. A. https://example.com/a (archived: https://web.archive.org/web/1/https://example.com/a)\n"
+    b"2. B. https://example.com/b (archived: https://web.archive.org/web/1/https://example.com/b)\n"
+)
+BARE = (
+    b"Body.\n\n## Sources\n\n1. A. https://example.com/a\n2. B. https://example.com/b\n"
+)
+OK_B = {
+    "archived": True,
+    "snapshot_url": "https://web.archive.org/web/1/https://example.com/b",
+}
 
 
 @pytest.fixture(scope="module")
@@ -180,3 +191,52 @@ def test_main_fails_a_round_with_a_gap_and_writes_the_summary(
         )["schema"]
         == 1
     )
+
+
+def test_a_snapshot_nobody_linked_fails(gate, tmp_path):
+    root = _article(tmp_path, results=_results(OK_B), draft=BARE, read=BARE)
+    ok, lines = gate.check(root, SLUG)
+    assert not ok
+    assert any("NOT LINKED" in line for line in lines)
+
+
+def test_an_archive_ph_link_beside_the_url_counts(gate, tmp_path):
+    draft = DRAFT.replace(
+        b"(archived: https://web.archive.org/web/1/https://example.com/b)",
+        b"(archived: https://archive.ph/AbC12)",
+    )
+    root = _article(tmp_path, results=_results(OK_B), draft=draft, read=draft)
+    ok, lines = gate.check(root, SLUG)
+    assert ok, lines
+
+
+def test_a_hand_made_archive_exception_needs_the_link_in_the_draft(gate, tmp_path):
+    exc = "- https://example.com/b: https://archive.ph/AbC12\n"
+    linked = DRAFT.replace(
+        b"(archived: https://web.archive.org/web/1/https://example.com/b)",
+        b"(archived: https://archive.ph/AbC12)",
+    )
+    root = _article(
+        tmp_path / "a",
+        results=_results(MISSING),
+        draft=linked,
+        read=linked,
+        exceptions=exc,
+    )
+    ok, lines = gate.check(root, SLUG)
+    assert ok, lines
+    root2 = _article(
+        tmp_path / "b",
+        results=_results(MISSING),
+        draft=BARE.replace(
+            b"https://example.com/a\n",
+            b"https://example.com/a (archived: https://web.archive.org/web/1/https://example.com/a)\n",
+        ),
+        read=BARE.replace(
+            b"https://example.com/a\n",
+            b"https://example.com/a (archived: https://web.archive.org/web/1/https://example.com/a)\n",
+        ),
+        exceptions=exc,
+    )
+    ok2, _ = gate.check(root2, SLUG)
+    assert not ok2

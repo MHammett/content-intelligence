@@ -72,10 +72,16 @@ class TestOverrides:
             "https://b.org/p | none: login wall\n"
             "https://c.org | https://not-an-archive.example/x\n"
             "junk line\n"
+            "- https://d.org/x: the publisher blocks archive.org\n"
+            "* <https://e.org/y> — data query\n"
+            "- https://f.org/z: https://archive.today/Qq9\n"
         )
         assert ov == {
             "a.org/r": ("archive", "https://archive.ph/AbC12"),
             "b.org/p": ("none", "login wall"),
+            "d.org/x": ("none", "the publisher blocks archive.org"),
+            "e.org/y": ("none", "data query"),
+            "f.org/z": ("archive", "https://archive.today/Qq9"),
         }
 
     def test_an_override_settles_the_address(self):
