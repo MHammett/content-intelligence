@@ -224,7 +224,10 @@ whatever text is live when someone publishes.]
 BEFORE PUBLISHING
 [Checks and tasks that must be done before the piece goes live: a claim that is
 true only as of a date ("no vendor has published a fix"), a source to archive,
-a figure to re-derive, a file to redact. Each names its owner, because two
+a figure to re-derive, a file to redact. A source to archive is not done until
+both its live URL and its archive URL are in the Sources line of the draft
+(archive.ph counts). After it is live, requesting indexing in Google Search
+Console is a task too, and the author's: say so here. Each names its owner, because two
 sessions that are each unsure whose job it is either both do it or neither does.
 A check is good for the day it ran: when a date in the article moves to a later
 day, the check is re-run that day, and whoever moves the date owns it. An

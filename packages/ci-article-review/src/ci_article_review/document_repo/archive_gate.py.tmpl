@@ -12,7 +12,13 @@ fails when:
   archive.json records): a revision since the pass may cite URLs it never saw;
 - a cited URL has no snapshot (status missing, pending or not checked) and is not
   listed in articles/<slug>/archive-exceptions.md, the author's record of the
-  URLs accepted without one.
+  URLs accepted without one;
+- a cited URL's archive copy is not IN draft.md: a snapshot nobody linked is not
+  a citation anyone can follow. Each source must read
+  `<live URL> (archived: <archive URL>)`.
+
+An exception whose reason is itself an archive URL (`- <url>: https://archive.ph/AbC12`)
+is a copy made by hand: it needs no snapshot status, and the draft must carry that link.
 
 archive-exceptions.md holds one line per accepted URL, `- <url>: <reason>`; any
 other line is ignored. A stale snapshot passes: it is an archive, only an old one.
@@ -33,6 +39,13 @@ import sys
 from pathlib import Path
 
 GAP_STATUSES = ("missing", "pending", "not checked")
+ARCHIVE_HOSTS = {
+    "web.archive.org", "archive.org", "archive.ph", "archive.today", "archive.is",
+    "archive.md", "archive.li", "archive.vn", "archive.fo", "ghostarchive.org", "perma.cc",
+}
+URL_RE = re.compile(r"https?://[^\s<>\"')\]]+")
+WAYBACK_RE = re.compile(r"^https?://(?:www\.)?web\.archive\.org/web/\d+[a-z_]*/(https?://.+)$", re.I)
+GAP_CHARS = 40  # an archive link this close after the live URL is that URL's copy
 ROUND_BRANCH = re.compile(r"^round/(?P<slug>[a-z0-9][a-z0-9-]*)/r\d+$")
 EXCEPTION_LINE = re.compile(r"^\s*[-*]\s+<?(?P<url>https?://\S+?)>?\s*(?::|\s[-—–]\s)\s*(?P<reason>\S.*)$")
 
@@ -52,6 +65,40 @@ def exceptions(path):
         if m:
             out[m.group("url")] = m.group("reason").strip()
     return out
+
+
+def _host(url):
+    return url.split("/")[2].lower().removeprefix("www.") if url.count("/") >= 2 else ""
+
+
+def _key(url):
+    rest = re.sub(r"^https?://(www\.)?", "", url.split("#")[0]).rstrip("/")
+    return rest.lower()
+
+
+def is_archive_url(url):
+    return _host(url) in ARCHIVE_HOSTS
+
+
+def linked_copies(text):
+    """The keys of the cited URLs that have an archive copy in ``text``.
+
+    A web.archive.org link names its address, so it pairs wherever it is. A link on
+    another archive host (archive.ph) does not, so it pairs by position: the next
+    address after the live one, a few words away. Same rule as the pipeline's
+    publish gate (adapters/cms/citation_pairs.py); keep them in step.
+    """
+    toks = [(m.start(), m.end(), m.group(0).rstrip(".,;:!?")) for m in URL_RE.finditer(text)]
+    paired = set()
+    for i, (_, end, url) in enumerate(toks):
+        w = WAYBACK_RE.match(url)
+        if w:
+            paired.add(_key(w.group(1).rstrip(".,;:!?")))
+        elif not is_archive_url(url) and i + 1 < len(toks):
+            nstart, _, nxt = toks[i + 1]
+            if is_archive_url(nxt) and not WAYBACK_RE.match(nxt) and nstart - end <= GAP_CHARS:
+                paired.add(_key(url))
+    return paired
 
 
 def check(root, slug):
@@ -81,9 +128,15 @@ def check(root, slug):
         ]
     allowed = exceptions(folder / "archive-exceptions.md")
     rows = doc.get("urls") or []
-    gaps = [r for r in rows if r.get("status") in GAP_STATUSES]
+    by_hand = {u for u, why in allowed.items() if URL_RE.fullmatch(why) and is_archive_url(why)}
+    gaps = [r for r in rows if r.get("status") in GAP_STATUSES and r.get("url") not in by_hand]
     excused = [r for r in gaps if r.get("url") in allowed]
     open_gaps = [r for r in gaps if r.get("url") not in allowed]
+    copied = linked_copies(draft.read_text(encoding="utf-8"))
+    unlinked = [
+        r for r in rows
+        if r not in gaps and _key(r.get("url") or "") not in copied
+    ]
     lines = [
         f"{slug}: {len(rows)} cited URL(s); {len(rows) - len(gaps)} with a snapshot, "
         f"{len(excused)} accepted without one, {len(open_gaps)} open. "
@@ -93,12 +146,19 @@ def check(root, slug):
         lines.append(f"  accepted [{r.get('marker')}] {r.get('url')}: {allowed[r['url']]}")
     for r in open_gaps:
         lines.append(f"  OPEN [{r.get('marker')}] {r.get('url')} ({r.get('status')}): {r.get('reason', '')}")
+    for r in unlinked:
+        lines.append(f"  NOT LINKED [{r.get('marker')}] {r.get('url')}: draft.md has no archive link beside it")
     if open_gaps:
         lines.append(
             "Each open URL needs a snapshot (run the pass again, or cite a copy archive.org "
             "can capture) or a line in archive-exceptions.md with the author's reason."
         )
-    return not open_gaps, lines
+    if unlinked:
+        lines.append(
+            "Write each source as `<live URL> (archived: <archive URL>)`, taking the archive URL "
+            "from pipeline/archive.md. A source kept live-only on purpose goes in archive-exceptions.md."
+        )
+    return not open_gaps and not unlinked, lines
 
 
 def main(argv):

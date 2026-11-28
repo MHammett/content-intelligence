@@ -13,6 +13,7 @@ Guidance for any coding agent or human contributor working in this repository. A
 | debugging a run or a report | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
 | working on `ci-docs`, `--github`, `--write-back`, or the private document repository (or connecting a claude.ai project to it) | [docs/GITHUB-DOCUMENTS.md](docs/GITHUB-DOCUMENTS.md) |
 | touching citations, archive lookups or link checks | [docs/CITATIONS.md](docs/CITATIONS.md) |
+| a post has just gone live (archive links in the text, sitemap, Google Search Console) | `uv run python tools/published_audit.py <site>`, then [docs/CITATIONS.md](docs/CITATIONS.md) ("The publish gate") |
 | learning how the pipeline fits together | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | naming a package, module or concept | [docs/NAMING.md](docs/NAMING.md), [docs/TERMINOLOGY.md](docs/TERMINOLOGY.md) |
 | changing what a publish writes into WordPress (`adapters/cms/`, the block conversion) | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#checking-block-markup-in-the-real-editor) |
