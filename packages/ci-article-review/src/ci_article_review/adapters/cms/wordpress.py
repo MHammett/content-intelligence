@@ -407,6 +407,55 @@ def _apply_rank_math_meta(site_url, headers, post_id, meta):
     return None
 
 
+def flush_sitemap_cache(site_url, headers):
+    """Make Rank Math rebuild its sitemaps now. Never fails the publish.
+
+    Rank Math is meant to drop its sitemap cache when a post is saved, and does
+    not when the save comes through the REST API: on 2026-11-28 three posts
+    published 2026-11-23 to 11-27 were missing from post-sitemap.xml, whose
+    lastmod was still 2026-11-18, and editing eight posts did not refresh it. A
+    change to any sitemap setting does clear the whole cache (Cache_Watcher
+    ``clear_on_option_update``), so this flips "links per sitemap" between 200 and
+    201, which is harmless on a site with a few dozen posts. The route answers a
+    no-change request with the current settings, which is how the value is read.
+
+    Returns ``None`` on success, else the reason, for the caller to print.
+    """
+    url = f"{site_url}/wp-json/rankmath/v1/updateSettings"
+    body = {
+        "type": "sitemap",
+        "settings": {},
+        "fieldTypes": {},
+        "updated": [],
+        "isReset": False,
+    }
+    try:
+        resp = requests.post(url, headers=headers, json=body, timeout=60)
+        resp.raise_for_status()
+        current = str(resp.json().get("settings", {}).get("items_per_page", "200"))
+        flipped = "201" if current == "200" else "200"
+        change = {
+            **body,
+            "settings": {"items_per_page": flipped},
+            "fieldTypes": {"items_per_page": "text"},
+            "updated": ["items_per_page"],
+        }
+        resp = requests.post(url, headers=headers, json=change, timeout=60)
+        resp.raise_for_status()
+        now = str(resp.json().get("settings", {}).get("items_per_page"))
+        if now != flipped:
+            return f"links per sitemap is {now}, expected {flipped}"
+    except requests.HTTPError as e:
+        detail = redact.capture_error_body(e) or redact.redact_url_keys(str(e))
+        log.warning(f"Sitemap cache not flushed: {detail}")
+        return str(detail)
+    except Exception as e:  # network, DNS, timeout
+        log.warning(f"Sitemap cache not flushed: {e}")
+        return str(e)
+    log.info("Rank Math sitemap cache flushed")
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Images
 #
@@ -1401,6 +1450,11 @@ def push(
         )
         if rank_math_error:
             result["rank_math_error"] = rank_math_error
+        if publish_live:
+            sitemap_error = flush_sitemap_cache(site_url, headers)
+            result["sitemap_flushed"] = sitemap_error is None
+            if sitemap_error:
+                result["sitemap_error"] = sitemap_error
         if requested_terms:
             # Not an error: the push succeeded and the page is correct. It is
             # reported so the author learns the terms they wrote were never
