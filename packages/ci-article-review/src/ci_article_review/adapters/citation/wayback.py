@@ -15,7 +15,7 @@ import ssl
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
@@ -153,6 +153,27 @@ BREAKER_COOLDOWN_SECONDS = 300
 _MAX_BREAKER_REOPENS = 2
 
 _breaker = {"seen_open": None, "first_seen_open_utc": None, "reopened": 0}
+
+
+def submission_url(url):
+    """The form of ``url`` to hand to Save Page Now.
+
+    Save Page Now answers "unreachable" (``error:no-captures``) for a URL whose
+    query string holds a literal colon, though the site is up and answers a
+    direct request. Observed 2026-11-30 on RIPEstat:
+    ``...asn-neighbours/data.json?resource=AS12389&query_time=2026-11-29T00:00:00``
+    failed, and the same URL with ``T00%3A00%3A00`` captured the real JSON.
+    The Wayback availability API resolves the colon form to that capture, so
+    the citation need not change. Only the query string is touched, and only
+    colons in it; a URL without one is returned as it came.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if ":" not in parts.query:
+        return url
+    return urlunsplit(parts._replace(query=parts.query.replace(":", "%3A")))
 
 
 def reset_rate_limit_state():
