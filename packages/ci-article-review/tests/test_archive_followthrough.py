@@ -692,3 +692,30 @@ class TestACitedSnapshotIsArchived:
         with patch.object(resolver, "_submit_one_per_url") as sub:
             resolver._submit_missing_archives([entry], {})
         sub.assert_not_called()
+
+
+class TestSubmissionUrl:
+    """Save Page Now fails on a literal colon in the query string."""
+
+    def test_colons_in_the_query_string_are_encoded(self):
+        url = (
+            "https://stat.ripe.net/data/asn-neighbours/data.json"
+            "?resource=AS12389&query_time=2026-11-29T00:00:00"
+        )
+        assert wayback.submission_url(url) == (
+            "https://stat.ripe.net/data/asn-neighbours/data.json"
+            "?resource=AS12389&query_time=2026-11-29T00%3A00%3A00"
+        )
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://example.com/a:b/page",  # a colon in the path is left alone
+            "https://example.com:8443/page?x=1",  # and so is a port
+            "https://example.com/page?x=1#t:1",  # and a fragment
+            "https://example.com/page",
+            "https://example.com/page?x=a%3Ab",  # already encoded
+        ],
+    )
+    def test_a_url_without_a_query_colon_is_unchanged(self, url):
+        assert wayback.submission_url(url) == url

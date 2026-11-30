@@ -2739,7 +2739,7 @@ def _submit_one_per_url(
     def _submit_one(entry):
         try:
             sub = wayback.submit(
-                _archive_target(entry),
+                wayback.submission_url(_archive_target(entry)),
                 timeout=_SUBMIT_HTTP_TIMEOUT_SECONDS,
                 access_key=access_key,
                 secret_key=secret_key,
