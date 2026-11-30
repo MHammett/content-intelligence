@@ -240,3 +240,83 @@ def test_a_hand_made_archive_exception_needs_the_link_in_the_draft(gate, tmp_pat
     )
     ok2, _ = gate.check(root2, SLUG)
     assert not ok2
+
+
+WB = "https://web.archive.org/web/20261130/"
+CH = (
+    "https://find-and-update.company-information.service.gov.uk/company/1/"
+    "filing-history/AbC/document?format=pdf&download=0"
+)
+S3 = (
+    "https://s3.eu-west-2.amazonaws.com/document-api-images-live.ch.gov.uk/docs/Xy_9-z/"
+    "application-pdf?X-Amz-Expires=60"
+)
+COLON = "https://stats.example.net/data?resource=AS31133&q=a:b"
+
+
+def _row(marker, url, snapshot):
+    return {
+        "marker": marker,
+        "url": url,
+        "wayback": {"archived": True, "snapshot_url": snapshot},
+    }
+
+
+def test_a_cited_archive_link_is_not_asked_for_an_archive_link(gate, tmp_path):
+    # The pass lists each archive link in a draft as a cited URL of its own.
+    snap = WB + "https://example.com/a"
+    draft = f"1. A. https://example.com/a (archived: {snap})\n".encode()
+    results = [
+        _row("1", "https://example.com/a", snap),
+        {
+            "marker": "1",
+            "url": snap,
+            "wayback": {"archived": True, "snapshot_url": snap, "cited_snapshot": True},
+        },
+    ]
+    root = _article(tmp_path, results=results, draft=draft, read=draft)
+    ok, lines = gate.check(root, SLUG)
+    assert ok, lines
+
+
+def test_a_companies_house_copy_filed_at_the_document_store_counts(gate, tmp_path):
+    snap = WB + S3
+    draft = f"1. CH. {CH} (archived: {snap})\n".encode()
+    root = _article(tmp_path, results=[_row("1", CH, snap)], draft=draft, read=draft)
+    ok, lines = gate.check(root, SLUG)
+    assert ok, lines
+
+
+def test_a_snapshot_filed_at_another_address_needs_the_draft_to_carry_it(
+    gate, tmp_path
+):
+    snap = WB + S3
+    draft = f"1. CH. {CH}\n".encode()
+    root = _article(tmp_path, results=[_row("1", CH, snap)], draft=draft, read=draft)
+    ok, lines = gate.check(root, SLUG)
+    assert not ok
+    assert any("NOT LINKED [1]" in line for line in lines)
+
+
+def test_a_percent_encoded_colon_pairs_with_the_cited_one(gate, tmp_path):
+    snap = WB + COLON.replace("q=a:b", "q=a%3Ab")
+    draft = f"1. S. {COLON} (archived: {snap})\n".encode()
+    root = _article(tmp_path, results=[_row("1", COLON, snap)], draft=draft, read=draft)
+    ok, lines = gate.check(root, SLUG)
+    assert ok, lines
+
+
+def test_a_hand_copy_at_another_address_counts_when_the_draft_carries_it(
+    gate, tmp_path
+):
+    hand = WB + S3
+    draft = f"1. CH. {CH} (archived: {hand})\n".encode()
+    root = _article(
+        tmp_path,
+        results=[{"marker": "1", "url": CH, "wayback": MISSING}],
+        draft=draft,
+        read=draft,
+        exceptions=f"- {CH}: {hand}\n",
+    )
+    ok, lines = gate.check(root, SLUG)
+    assert ok, lines
