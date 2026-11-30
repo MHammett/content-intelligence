@@ -13,7 +13,8 @@ fails when:
 - a cited URL has no snapshot (status missing, pending or not checked) and is not
   listed in articles/<slug>/archive-exceptions.md, the author's record of the
   URLs accepted without one;
-- a cited URL's archive copy is not IN draft.md: a snapshot nobody linked is not
+- a cited URL's archive copy is not IN draft.md (a cited URL that is itself an archive
+  link needs no other): a snapshot nobody linked is not
   a citation anyone can follow. Each source must read
   `<live URL> (archived: <archive URL>)`.
 
@@ -37,6 +38,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 GAP_STATUSES = ("missing", "pending", "not checked")
 ARCHIVE_HOSTS = {
@@ -46,6 +48,19 @@ ARCHIVE_HOSTS = {
 URL_RE = re.compile(r"https?://[^\s<>\"')\]]+")
 WAYBACK_RE = re.compile(r"^https?://(?:www\.)?web\.archive\.org/web/\d+[a-z_]*/(https?://.+)$", re.I)
 GAP_CHARS = 40  # an archive link this close after the live URL is that URL's copy
+# A Companies House "View PDF" link redirects to a signed S3 address, and archive.org
+# files the capture under that address, so no snapshot names the cited one. The copy
+# is the next Wayback link after the live URL, when it holds the document store.
+COMPANIES_HOUSE_DOCUMENT = re.compile(
+    r"^https?://find-and-update\.company-information\.service\.gov\.uk/company/"
+    r"[^/]+/filing-history/[^/]+/document(?:[?#]|$)",
+    re.I,
+)
+COMPANIES_HOUSE_STORE = re.compile(
+    r"^https?://s3\.[a-z0-9-]+\.amazonaws\.com/document-api-images-live\.ch\.gov\.uk/"
+    r"docs/[^/?#]+/application-pdf(?:[?#]|$)",
+    re.I,
+)
 ROUND_BRANCH = re.compile(r"^round/(?P<slug>[a-z0-9][a-z0-9-]*)/r\d+$")
 EXCEPTION_LINE = re.compile(r"^\s*[-*]\s+<?(?P<url>https?://\S+?)>?\s*(?::|\s[-—–]\s)\s*(?P<reason>\S.*)$")
 
@@ -72,8 +87,14 @@ def _host(url):
 
 
 def _key(url):
-    rest = re.sub(r"^https?://(www\.)?", "", url.split("#")[0]).rstrip("/")
-    return rest.lower()
+    """The address with scheme, ``www.``, fragment, trailing slash and percent-encoding ignored.
+
+    Percent-encoding is ignored because the archive pass submits ``:`` in a query as
+    ``%3A`` (Save Page Now fails on a literal colon), so the snapshot names the
+    encoded address while the cited one has the colon.
+    """
+    rest = re.sub(r"^https?://(www\.)?", "", url.split("#")[0])
+    return unquote(rest).rstrip("/").lower()
 
 
 def is_archive_url(url):
@@ -96,7 +117,12 @@ def linked_copies(text):
             paired.add(_key(w.group(1).rstrip(".,;:!?")))
         elif not is_archive_url(url) and i + 1 < len(toks):
             nstart, _, nxt = toks[i + 1]
-            if is_archive_url(nxt) and not WAYBACK_RE.match(nxt) and nstart - end <= GAP_CHARS:
+            if nstart - end > GAP_CHARS or not is_archive_url(nxt):
+                continue
+            nw = WAYBACK_RE.match(nxt)
+            if not nw:
+                paired.add(_key(url))
+            elif COMPANIES_HOUSE_DOCUMENT.match(url) and COMPANIES_HOUSE_STORE.match(nw.group(1)):
                 paired.add(_key(url))
     return paired
 
@@ -132,11 +158,21 @@ def check(root, slug):
     gaps = [r for r in rows if r.get("status") in GAP_STATUSES and r.get("url") not in by_hand]
     excused = [r for r in gaps if r.get("url") in allowed]
     open_gaps = [r for r in gaps if r.get("url") not in allowed]
-    copied = linked_copies(draft.read_text(encoding="utf-8"))
-    unlinked = [
-        r for r in rows
-        if r not in gaps and _key(r.get("url") or "") not in copied
-    ]
+    text = draft.read_text(encoding="utf-8")
+    copied = linked_copies(text)
+    in_draft = {_key(m.group(0).rstrip(".,;:!?")) for m in URL_RE.finditer(text)}
+
+    def linked(r):
+        url = r.get("url") or ""
+        if is_archive_url(url):
+            return True  # the citation is the snapshot itself: nothing more to link
+        if _key(url) in copied:
+            return True
+        # The copy the pass recorded, or the one made by hand, is written in the draft.
+        # Names the address archive.org filed it under, which need not be the cited one.
+        return any(c and _key(c) in in_draft for c in (r.get("snapshot_url"), allowed.get(url)) if c and is_archive_url(c))
+
+    unlinked = [r for r in rows if r not in gaps and not linked(r)]
     lines = [
         f"{slug}: {len(rows)} cited URL(s); {len(rows) - len(gaps)} with a snapshot, "
         f"{len(excused)} accepted without one, {len(open_gaps)} open. "

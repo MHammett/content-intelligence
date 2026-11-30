@@ -27,7 +27,7 @@ Commons file page) are never asked for a copy.
 """
 
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 _URL = re.compile(r"https?://[^\s<>\"')\]]+")
 _WAYBACK = re.compile(
@@ -35,6 +35,21 @@ _WAYBACK = re.compile(
     re.IGNORECASE,
 )
 _TRAILING = ".,;:!?"
+
+#: A Companies House "View PDF" link redirects to a signed S3 address, and
+#: archive.org files the capture under that address, so the snapshot never names
+#: the cited one. The copy is the next Wayback link after the live address, when
+#: it holds the document store (the archive pass accepts it for the same reason).
+_CH_DOCUMENT = re.compile(
+    r"^https?://find-and-update\.company-information\.service\.gov\.uk/company/"
+    r"[^/]+/filing-history/[^/]+/document(?:[?#]|$)",
+    re.IGNORECASE,
+)
+_CH_STORE = re.compile(
+    r"^https?://s3\.[a-z0-9-]+\.amazonaws\.com/document-api-images-live\.ch\.gov\.uk/"
+    r"docs/[^/?#]+/application-pdf(?:[?#]|$)",
+    re.IGNORECASE,
+)
 
 #: Hosts that hold an archive copy rather than a source. archive.ph answers to
 #: several names, and links to all of them are in the wild.
@@ -77,11 +92,17 @@ def _host(url):
 
 
 def _key(url):
-    """The address with scheme, ``www.``, fragment and trailing slash ignored."""
+    """The address with scheme, ``www.``, fragment, trailing slash and percent-encoding ignored.
+
+    Percent-encoding is ignored because the archive pass submits ``:`` in a query as
+    ``%3A`` (Save Page Now fails on a literal colon), so the snapshot names the
+    encoded address while the cited one has the colon.
+    """
     parts = urlsplit(url)
-    path = parts.path.rstrip("/")
+    path = unquote(parts.path).rstrip("/")
     base = f"{_host(url)}{path}"
-    return f"{base}?{parts.query}" if parts.query else base
+    query = unquote(parts.query)
+    return f"{base}?{query}" if query else base
 
 
 def is_archive_url(url):
@@ -158,10 +179,11 @@ def citation_pairs(text, own_hosts=(), overrides=None):
             continue
         if i + 1 < len(toks):
             nxt_start, _, nxt = toks[i + 1]
-            if (
-                is_archive_url(nxt)
-                and not _WAYBACK.match(nxt)
-                and nxt_start - end <= _GAP
+            if not is_archive_url(nxt) or nxt_start - end > _GAP:
+                continue
+            nxt_wayback = _WAYBACK.match(nxt)
+            if not nxt_wayback or (
+                _CH_DOCUMENT.match(url) and _CH_STORE.match(nxt_wayback.group("orig"))
             ):
                 paired.add(k)
     return live, paired

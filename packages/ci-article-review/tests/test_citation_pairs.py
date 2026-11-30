@@ -160,3 +160,35 @@ class TestPublishGate:
         out = capsys.readouterr().out
         assert "a live publish would refuse" in out
         assert "WordPress push successful" in out
+
+
+_CH = (
+    "https://find-and-update.company-information.service.gov.uk/company/1/"
+    "filing-history/AbC/document?format=pdf&download=0"
+)
+_S3 = (
+    "https://s3.eu-west-2.amazonaws.com/document-api-images-live.ch.gov.uk/docs/Xy_9-z/"
+    "application-pdf?X-Amz-Expires=60"
+)
+
+
+def test_a_companies_house_copy_at_the_document_store_pairs_by_position():
+    text = f"{_CH} (archived: https://web.archive.org/web/20261130/{_S3})"
+    assert cp.unpaired_citations(text) == []
+
+
+def test_a_document_store_copy_far_from_the_citation_does_not_pair():
+    text = f"{_CH}\n\n{'word ' * 30}\n\nhttps://web.archive.org/web/20261130/{_S3}"
+    assert cp.unpaired_citations(text) == [_CH]
+
+
+def test_a_store_copy_does_not_pair_a_different_address():
+    other = "https://example.com/report"
+    text = f"{other} (archived: https://web.archive.org/web/20261130/{_S3})"
+    assert cp.unpaired_citations(text) == [other]
+
+
+def test_a_percent_encoded_colon_in_the_snapshot_pairs_with_the_cited_address():
+    live = "https://stats.example.net/data?resource=AS31133&q=a:b"
+    snap = "https://web.archive.org/web/20261130/" + live.replace("q=a:b", "q=a%3Ab")
+    assert cp.unpaired_citations(f"{live} (archived: {snap})") == []
