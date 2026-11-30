@@ -2900,6 +2900,39 @@ def _site_of(url):
     return ".".join(host.split(".")[-2:])
 
 
+#: A Companies House "View PDF" link answers with a redirect to a signed S3
+#: address, and archive.org names the capture by that address. Observed on
+#: 2026-11-30 for RETN Networks' filings: the cited URL has no snapshot under
+#: its own name, and the capture under the S3 name is the real PDF (73 pages,
+#: HTTP 200, application/pdf). The signature in the query string expires in
+#: about a minute; the capture does not.
+_COMPANIES_HOUSE_DOCUMENT_RE = re.compile(
+    r"^https?://find-and-update\.company-information\.service\.gov\.uk/company/"
+    r"[^/]+/filing-history/[^/]+/document(?:[?#]|$)",
+    re.IGNORECASE,
+)
+_COMPANIES_HOUSE_DOCUMENT_STORE_RE = re.compile(
+    r"^https://s3\.[a-z0-9-]+\.amazonaws\.com/document-api-images-live\.ch\.gov\.uk/"
+    r"docs/[^/?#]+/application-pdf(?:[?#]|$)",
+    re.IGNORECASE,
+)
+
+
+def _is_companies_house_document_capture(cited, original):
+    """Is ``original`` where Companies House sends a ``cited`` document link?
+
+    A redirect to another site is normally a failed capture (see
+    ``demote_off_site_snapshots``). This one is the filing itself: the register
+    stores each PDF in that bucket and redirects every "View PDF" link to it.
+    Only that bucket's PDF path qualifies, so a bot check or error page
+    elsewhere on amazonaws.com is still demoted.
+    """
+    return bool(
+        _COMPANIES_HOUSE_DOCUMENT_RE.match(cited)
+        and _COMPANIES_HOUSE_DOCUMENT_STORE_RE.match(original)
+    )
+
+
 def demote_off_site_snapshots(entries):
     """Refuse a snapshot that is of another site than the one cited.
 
@@ -2930,6 +2963,9 @@ def demote_off_site_snapshots(entries):
             continue
         landed = _site_of(m.group(1))
         if not landed or landed == _site_of(cited):
+            continue
+        if _is_companies_house_document_capture(cited, m.group(1)):
+            wb["snapshot_of_document_store"] = True
             continue
         wb["off_site_snapshot_url"] = snap
         for key in _SNAPSHOT_FIELDS:

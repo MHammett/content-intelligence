@@ -593,6 +593,50 @@ class TestOffSiteSnapshots:
         assert resolver.demote_off_site_snapshots([entry]) == []
         assert entry["wayback"]["snapshot_url"] == snap
 
+    CH_DOC = (
+        "https://find-and-update.company-information.service.gov.uk/company/06967555/"
+        "filing-history/MzQ5NjUzNjM2OGFkaXF6a2N4/document?format=pdf&download=0"
+    )
+    CH_STORE = (
+        "s3.eu-west-2.amazonaws.com/document-api-images-live.ch.gov.uk/docs/"
+        "yq7mjhPIR7Y79y7602TyKBW7ocHZ8DR6UhBceudO7aA/application-pdf"
+    )
+
+    def test_a_companies_house_pdf_captured_at_its_document_store_is_kept(self):
+        snap = (
+            f"https://web.archive.org/web/20261130140805/https://{self.CH_STORE}"
+            "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60"
+        )
+        entry = self._entry(self.CH_DOC, snap)
+        assert resolver.demote_off_site_snapshots([entry]) == []
+        wb = entry["wayback"]
+        assert wb["archived"] is True
+        assert wb["snapshot_url"] == snap
+        assert wb["snapshot_of_document_store"] is True
+
+    @pytest.mark.parametrize(
+        "original",
+        [
+            # A bot check or error page on the same host, not the PDF path.
+            "https://s3.eu-west-2.amazonaws.com/document-api-images-live.ch.gov.uk/docs/x/error",
+            # Another bucket on amazonaws.com.
+            "https://s3.eu-west-2.amazonaws.com/some-other-bucket/docs/x/application-pdf",
+            # The bot wall that eCFR sends the crawler to.
+            "https://unblock.federalregister.gov/",
+        ],
+    )
+    def test_other_captures_of_a_companies_house_link_are_still_demoted(self, original):
+        entry = self._entry(
+            self.CH_DOC, f"https://web.archive.org/web/20261130140805/{original}"
+        )
+        assert resolver.demote_off_site_snapshots([entry]) == [entry]
+        assert entry["wayback"]["archived"] is False
+
+    def test_the_document_store_is_only_accepted_for_a_companies_house_citation(self):
+        snap = f"https://web.archive.org/web/20261130140805/https://{self.CH_STORE}"
+        entry = self._entry("https://example.com/report.pdf", snap)
+        assert resolver.demote_off_site_snapshots([entry]) == [entry]
+
     def test_a_bot_wall_capture_does_not_make_the_host_look_serving(self):
         walled = _entry("https://www.ecfr.gov/current/title-47/section-1.1")
         gone = _entry("https://www.ecfr.gov/current/title-47/section-1.80")
