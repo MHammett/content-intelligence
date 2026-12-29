@@ -10,6 +10,7 @@ from ci_core.http import (
     DEFAULT_HEADERS,
     impersonating_get,
     impersonation_available,
+    is_empty_404,
     os_trust_get,
     os_trust_head,
     safe_get,
@@ -188,6 +189,8 @@ def _check_http(url, timeout=_HEAD_TIMEOUT):
         # normally on GET, and one turned out to be a genuine 404 that HEAD had
         # been reporting as 403. That second case is why this matters most —
         # a dead link was being excused as "403 blocked, likely still valid".
+        if resp.status_code == 404:
+            return _check_404(url, resp, timeout)
         if resp.status_code in (403, 405):
             with _wayback.polite_fetch(
                 os_trust_get,
@@ -213,7 +216,35 @@ def _check_http(url, timeout=_HEAD_TIMEOUT):
 #: honest User-Agent, not a rate limit, so slowing down could never clear it.
 #: A 401 stays out: it asks for an account, which no fingerprint provides.
 #: Citation resolution draws the same line (``resolver._ESCALATED_REASONS``).
+#: A 404 with an empty body gets the same try, see ``_check_404``.
 _ESCALATED_STATUSES = (403, 429)
+
+
+def _check_404(url, head_resp, timeout):
+    """Tell a missing page from a server that refuses us with an empty 404.
+
+    A HEAD has no body either way, so this costs one honest GET. Only a 404
+    whose GET body is empty is escalated (``ci_core.http.is_empty_404``), on the
+    repo owner's word, 2026-12-29 (issue #518). Everything else, including an
+    escalation that fails, leaves the link reported as the 404 it was, with no
+    archive fallback.
+    """
+    try:
+        with _wayback.polite_fetch(
+            os_trust_get,
+            url,
+            allow_redirects=True,
+            timeout=timeout,
+            headers=DEFAULT_HEADERS,
+            stream=True,
+        ) as get_resp:
+            empty = is_empty_404(get_resp)
+    except Exception:  # noqa: BLE001 - any failure leaves the HEAD's answer
+        # The HEAD already answered; a failed second request does not undo it.
+        empty = False
+    if empty:
+        return _escalate(url, head_resp, timeout)
+    return _finalize_http_result(url, head_resp, timeout)
 
 
 def _escalate(url, refused, timeout):
@@ -256,7 +287,7 @@ def _finalize_error_result(url, exc, timeout):
     A certificate failure's error is the verifier's reason rather than the raw
     exception, whose ``HTTPSConnectionPool(...)`` wrapper is all an author
     would otherwise see. It is never escalated to ``impersonating_get``, which
-    only a 403 or 429 reaches: both tiers verify against the same roots.
+    only a 403, a 429 or an empty 404 reaches: both tiers verify against the same roots.
     """
     if isinstance(exc, requests.exceptions.Timeout):
         error = "timeout"

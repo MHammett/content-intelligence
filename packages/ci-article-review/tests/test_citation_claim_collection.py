@@ -588,7 +588,7 @@ class TestImpersonationDegradation:
             )
         (entry,) = report["degradations"]
         assert "1 cited link(s)" in entry["detail"]
-        assert "403 or 429" in entry["detail"]
+        assert "403, 429 or an empty 404" in entry["detail"]
 
     def test_the_detail_says_blocked_means_unknown(self):
         """The actionable part: do not conclude the source is unreachable."""

@@ -616,6 +616,26 @@ def _curl_trust_options(curl_opt):
     return {curl_opt.SSL_OPTIONS: _CURLSSLOPT_NATIVE_CA | _CURLSSLOPT_NO_PARTIALCHAIN}
 
 
+def is_empty_404(resp):
+    """True when ``resp`` is a 404 with nothing in its body.
+
+    A site's own "not found" page has content. A 404 with none can come from a
+    load balancer that refused the client before the site was asked:
+    www.history.navy.mil answers ``DEFAULT_HEADERS`` that way for real and
+    made-up paths alike, and serves a browser the page (issue #518). So this is
+    a possible refusal, worth one ``impersonating_get``, not proof of one.
+
+    Pass a GET response: every HEAD response is empty.
+    """
+    if resp.status_code != 404:
+        return False
+    try:
+        return not resp.content.strip()
+    except requests.RequestException:
+        # The body never arrived, so nothing is known about it.
+        return False
+
+
 def impersonating_get(url, timeout=30):
     """Fetch ``url`` with a browser TLS fingerprint, or return ``None``.
 

@@ -217,6 +217,10 @@ class TestWaybackFallbackOnUnreadableOrigin:
                 "ci_article_review.analysis.links.os_trust_head",
                 return_value=self._head_response(404),
             ),
+            patch(
+                "ci_article_review.analysis.links.os_trust_get",
+                return_value=self._get_response(404),
+            ),
             patch("ci_article_review.analysis.links.wayback_check") as mock_wb,
         ):
             result = links._check_http("https://example.com/gone")
@@ -428,8 +432,8 @@ class TestBrowserTierEscalation:
             yield
 
     @staticmethod
-    def _resp(status):
-        resp = MagicMock(status_code=status)
+    def _resp(status, content=b"<h1>Not found</h1>"):
+        resp = MagicMock(status_code=status, content=content)
         resp.__enter__ = MagicMock(return_value=resp)
         resp.__exit__ = MagicMock(return_value=False)
         resp.headers = {}
@@ -437,7 +441,16 @@ class TestBrowserTierEscalation:
         resp.history = []
         return resp
 
-    def _check(self, head, get=None, impersonated=None, available=True, archived=False):
+    def _check(
+        self,
+        head,
+        get=None,
+        impersonated=None,
+        available=True,
+        archived=False,
+        body=b"<h1>Not found</h1>",
+        get_error=None,
+    ):
         snapshot = "https://web.archive.org/web/20260101000000/" + self.URL
         with (
             patch(
@@ -446,7 +459,8 @@ class TestBrowserTierEscalation:
             ),
             patch(
                 "ci_article_review.analysis.links.os_trust_get",
-                return_value=self._resp(get or head),
+                return_value=self._resp(get or head, body),
+                side_effect=get_error,
             ) as honest_get,
             patch(
                 "ci_article_review.analysis.links.impersonating_get",
@@ -522,3 +536,28 @@ class TestBrowserTierEscalation:
     def test_other_refusals_are_not_escalated(self, status):
         _, _, browser = self._check(status)
         browser.assert_not_called()
+
+    @pytest.mark.parametrize("body", [b"", b"\r\n"])
+    def test_an_empty_404_is_read_through_the_browser_tier(self, body):
+        """www.history.navy.mil, issue #518."""
+        page = MagicMock(status_code=200, url=self.URL)
+        result, honest_get, browser = self._check(404, impersonated=page, body=body)
+        honest_get.assert_called_once()
+        browser.assert_called_once()
+        assert result["ok"] is True
+        assert result["verified_via"] == "tls_impersonation"
+
+    def test_an_empty_404_a_browser_gets_too_stays_a_404(self):
+        """Even with a snapshot to hand: a missing page needs re-sourcing."""
+        result, _, browser = self._check(404, body=b"", archived=True)
+        browser.assert_called_once()
+        assert result["ok"] is False
+        assert result["status_code"] == 404
+        assert result["verified_via"] == "direct"
+        assert "origin_failure" not in result
+
+    def test_a_404_stays_a_404_when_the_second_request_fails(self):
+        result, _, browser = self._check(404, get_error=requests.Timeout("slow"))
+        browser.assert_not_called()
+        assert result["status_code"] == 404
+        assert "error" not in result

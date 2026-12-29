@@ -358,7 +358,9 @@ def fetch_page(url, timeout=_FETCH_TIMEOUT, cache=None):
         # A refusal still carries the response, and with it the page a
         # forwarder pointed at: that is all the scope vote needs.
         landed = landed or getattr(getattr(exc, "response", None), "url", "") or ""
-        if wayback.fallback_reason_for_exception(exc) == "blocked":
+        if wayback.fallback_reason_for_exception(
+            exc
+        ) == "blocked" or resolver.refused_with_empty_404(exc):
             escalated = resolver._escalate(url, timeout, cache)
             if escalated is not None:
                 final, content, _kind, _coverage = escalated

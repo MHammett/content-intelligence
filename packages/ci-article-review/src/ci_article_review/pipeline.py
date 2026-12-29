@@ -1248,11 +1248,11 @@ def _record_impersonation_degradation(report: dict, pre_analysis: dict) -> None:
     if not blocked:
         return
     detail = (
-        f"{len(blocked)} cited link(s) returned HTTP 403 or 429 and were never put "
+        f"{len(blocked)} cited link(s) returned HTTP 403, 429 or an empty 404 and were never put "
         f"through the TLS-impersonation escalation: the optional 'unblock' "
-        f"extra (curl_cffi) is not installed. They are reported as blocked, "
+        f"extra (curl_cffi) is not installed. They are reported as blocked or missing, "
         f"which is indistinguishable in this report from a source that refuses "
-        f"browsers too — but the attempt was never made, so treat 'blocked' "
+        f"browsers too — but the attempt was never made, so treat that "
         f"here as 'unknown'. Install with `uv sync --extra unblock` and re-run "
         f"before concluding a source is unreachable."
     )
