@@ -20,6 +20,13 @@ Nothing globs this directory — only the filenames named in `_DOMAIN_PROMPTS`, 
 `continuation.txt` (`pipeline._CONTINUATION_PROMPT`), are ever read — so sibling
 files like this one are safe.
 
+## Today's date
+
+Not in these files. `prompt_date.dated()` puts it ahead of the system prompt of
+every review call (the domains, the citation relevance check, the re-asks and
+the SEO passes), so a custom domain's own prompt gets it too. Without it, a model
+whose training ended before the events in a draft calls them invented.
+
 ## Notes on `continuation.txt`
 
 - Not a domain. It is appended to a domain's own rendered prompt for the one

@@ -30,6 +30,7 @@ from ci_core import llm
 from . import seo as seo_analysis
 from . import seo_style
 from ci_core.llm import cost
+from ..prompt_date import dated
 
 log = logging.getLogger(__name__)
 
@@ -172,7 +173,7 @@ def review(text, handoff=None, pub_config=None, api_keys=None, suggestions=None)
 
     try:
         result = llm.call_provider(
-            "mistral", _SYSTEM_PROMPT, user_prompt, api_key, model=_REVIEW_MODEL
+            "mistral", dated(_SYSTEM_PROMPT), user_prompt, api_key, model=_REVIEW_MODEL
         )
     except Exception as e:
         log.warning("SEO content review call raised: %s", e)

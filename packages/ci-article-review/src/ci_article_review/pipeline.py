@@ -80,6 +80,7 @@ from ci_core import redact
 from ci_core.config_helpers import has_credentials, normalize_model_configs
 from ci_core import llm
 from . import schemas
+from .prompt_date import dated
 from ci_core.concurrency import (
     run_all_bounded,
     exit_without_waiting_for_foreign_threads,
@@ -1550,6 +1551,8 @@ def _run_domain(
         # actually holds when a model ignores it.
         out_of_scope_passages=scope.prompt_block() if scope is not None else "",
     )
+    # Before the cache layout below moves the instruction, so the date goes with it.
+    system = dated(system)
     response_schema = schemas.for_domain(domain)
     if continuation:
         # Appended to the domain instruction, before the cache layout moves

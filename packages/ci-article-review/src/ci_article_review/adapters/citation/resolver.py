@@ -26,6 +26,7 @@ from ci_core import extract
 from ci_core import llm
 
 from ci_article_review import history_analytics
+from ci_article_review.prompt_date import dated
 
 from . import archive_deferral
 from . import draft_citations
@@ -982,7 +983,7 @@ def _verify_relevance(claim, content, api_keys, author=None, hints=()):
         with _VERIFY_SEMAPHORE:
             result = llm.call_provider(
                 "mistral",
-                _VERIFICATION_SYSTEM_PROMPT,
+                dated(_VERIFICATION_SYSTEM_PROMPT),
                 user_prompt,
                 api_key,
                 retry=_VERIFICATION_RETRIES,
