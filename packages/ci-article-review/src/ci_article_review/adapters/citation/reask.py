@@ -45,6 +45,8 @@ from ci_core import llm
 from ci_core.config_helpers import has_credentials
 from ci_core.llm import cost
 
+from ci_article_review.prompt_date import dated
+
 log = logging.getLogger(__name__)
 
 #: What the asserting model is allowed to answer.
@@ -226,7 +228,7 @@ def reask_one(
     try:
         response = llm.call_provider(
             provider,
-            _SYSTEM_PROMPT,
+            dated(_SYSTEM_PROMPT),
             _build_prompt(result, author),
             api_key,
             provider_config=config,

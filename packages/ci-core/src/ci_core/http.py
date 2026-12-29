@@ -13,6 +13,7 @@ import sqlite3
 import ssl
 import sys
 import threading
+import time
 from datetime import timedelta
 from importlib import metadata
 from urllib.parse import urlparse
@@ -139,6 +140,44 @@ def os_trust_session():
     return _os_trust_session()
 
 
+# ---------------------------------------------------------------------------
+# Hosts that are asked slowly
+# ---------------------------------------------------------------------------
+#
+# Citation checks fetch 8 to 10 pages at once, which is one request each to most
+# hosts and a burst to a host the draft cites many times. history.state.gov
+# answered 429 to such a burst (2026-12-28), and a draft citing it 15 times would
+# have had its sources reported as blocked. Its robots.txt asks crawlers for 20 s
+# between requests; at that spacing 15 link checks outlast their own time budget,
+# so this uses 5.
+#
+# Not requests-ratelimiter: it paces a requests Session, and the escalation tier
+# below is curl_cffi, so the two would keep separate clocks for one host.
+# archive.org has its own clock in spn-client and is not listed here.
+
+#: Host -> least seconds between the starts of two requests to it.
+HOST_MIN_INTERVAL_SECONDS = {"history.state.gov": 5.0}
+
+_host_next_start: dict[str, float] = {}
+_host_next_start_lock = threading.Lock()
+
+
+def _pace(url):
+    """Wait for this URL's host to be due another request. Most hosts: no wait."""
+    host = (urlparse(url).hostname or "").lower()
+    interval = HOST_MIN_INTERVAL_SECONDS.get(host)
+    if not interval:
+        return
+    # Take a start time under the lock and sleep outside it, so callers queue
+    # for turns without holding up requests to other hosts.
+    with _host_next_start_lock:
+        now = time.monotonic()
+        start = max(now, _host_next_start.get(host, now))
+        _host_next_start[host] = start + interval
+    if start > now:
+        time.sleep(start - now)
+
+
 def os_trust_get(url, **kwargs):
     """``requests.get``, verifying TLS against the operating system's trust store.
 
@@ -146,6 +185,7 @@ def os_trust_get(url, **kwargs):
     ``requests.get`` it opens a session per call, so it is as safe to call from
     concurrent threads as the function it replaces.
     """
+    _pace(url)
     with _os_trust_session() as session:
         return session.get(url, **kwargs)
 
@@ -156,6 +196,7 @@ def os_trust_head(url, **kwargs):
     Same drop-in contract as ``os_trust_get``, including requests' default of
     not following redirects on a HEAD.
     """
+    _pace(url)
     with _os_trust_session() as session:
         return session.head(url, **kwargs)
 
@@ -381,6 +422,7 @@ def _stored_or_live_get(url, **kwargs):
     store = _page_store
     if store is None or kwargs.get("stream"):
         return os_trust_get(url, **kwargs)
+    _pace(url)
     try:
         with _cached_session(store["path"], store["max_body_bytes"]) as session:
             resp = session.get(url, **kwargs)
@@ -632,6 +674,7 @@ def impersonating_get(url, timeout=30):
     try:
         for _hop in range(_MAX_REDIRECTS + 1):
             _guard(current)
+            _pace(current)
             resp = _cffi.get(
                 current,
                 impersonate="chrome",

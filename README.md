@@ -1113,6 +1113,7 @@ content-intelligence/
 │   │   │   ├── history_import.py      ci-docs import scan/check: merge an article's local sources into an editable plan
 │   │   │   ├── history_apply.py       ci-docs import apply: write a checked plan as merged, dated pull requests; resumes from the plan
 │   │   │   ├── history_analytics.py   cross-run analytics over pipeline_history/ (ci-history-report)
+│   │   │   ├── prompt_date.py         puts today's date ahead of every review prompt
 │   │   │   ├── passage_match.py       decides when two quoted passages are the same passage
 │   │   │   ├── voice_pattern_report.py  recurring voice patterns across articles (ci-voice-patterns)
 │   │   │   ├── documents_cli.py       ci-docs: the entry point for the private document repository
