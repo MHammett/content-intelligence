@@ -904,8 +904,8 @@ class TestAccessWallIsNotAMismatch:
         mock_mistral.assert_not_called()
 
 
-def _http_error_response(status_code):
-    resp = MagicMock()
+def _http_error_response(status_code, content=b"<h1>Not found</h1>"):
+    resp = MagicMock(content=content)
     resp.status_code = status_code
     error = requests.exceptions.HTTPError(f"{status_code} error", response=resp)
     resp.raise_for_status.side_effect = error
@@ -1240,6 +1240,7 @@ class TestKnownUrlImpersonationEscalation:
         impersonated=None,
         wayback_result=None,
         snapshot_body=_SNAPSHOT_HTML,
+        error_body=b"<h1>Not found</h1>",
     ):
         """One known_url claim whose honest fetch fails with ``status``.
 
@@ -1256,7 +1257,7 @@ class TestKnownUrlImpersonationEscalation:
             patch(
                 "ci_article_review.adapters.citation.resolver.safe_get",
                 side_effect=[
-                    _http_error_response(status),
+                    _http_error_response(status, error_body),
                     _page_response(snapshot_body),
                 ],
             ) as mock_get,
@@ -1411,6 +1412,21 @@ class TestKnownUrlImpersonationEscalation:
         # The reader is told the status this source actually sent.
         assert "(429)" in result["reader_access"]
         assert "403" not in result["reader_access"]
+
+    def test_an_empty_404_is_read_through_the_browser_tier(self):
+        result, _, mock_imp, _ = self._resolve(
+            status=404, error_body=b"", impersonated=_impersonated_response()
+        )
+        mock_imp.assert_called_once()
+        assert result["verified_via"] == "tls_impersonation"
+        assert result["origin_failure"] == "blocked"
+        assert "(an empty 404)" in result["reader_access"]
+
+    def test_an_empty_404_a_browser_gets_too_stays_unresolved(self):
+        result, _, mock_imp, mock_wb = self._resolve(status=404, error_body=b"")
+        mock_imp.assert_called_once()
+        mock_wb.assert_not_called()
+        assert result["resolved"] is False
 
     def test_escalated_content_is_still_relevance_checked(self):
         """Escalation changes how the page was obtained and nothing downstream.

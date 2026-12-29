@@ -230,6 +230,15 @@ class TestFetchPage:
         self._patch(monkeypatch, exc=UnsafeURLError("private"))
         assert qc.fetch_page("http://10.0.0.1/x").status == "unsafe"
 
+    @pytest.mark.parametrize("body, retried", [("", True), ("gone", False)])
+    def test_only_an_empty_404_is_retried(self, monkeypatch, body, retried):
+        """An empty 404 can be a refusal, a "not found" page is not (issue #518)."""
+        asked = []
+        self._patch(monkeypatch, _Resp(body, status=404))
+        monkeypatch.setattr(qc.resolver, "_escalate", lambda url, *a: asked.append(url))
+        assert qc.fetch_page(_URL).status == "failed"
+        assert asked == ([_URL] if retried else [])
+
     def test_a_refusal_is_retried_with_a_browser_fingerprint(self, monkeypatch):
         import requests
 

@@ -19,6 +19,7 @@ from ci_core.http import (
     UnsafeURLError,
     classify_host,
     impersonating_get,
+    is_empty_404,
     safe_get,
 )
 
@@ -187,7 +188,7 @@ _FETCH_TIMEOUT_SECONDS = 15
 #: * The direct fetch: ``safe_get`` follows redirects one validated hop at a
 #:   time, each hop with its own timeout. A page-cache waiter spends one
 #:   timeout on the leader before fetching for itself.
-#: * Escalation, 403 or 429: ``impersonating_get`` with the same timeout.
+#: * Escalation, 403, 429 or empty 404: ``impersonating_get`` with the same timeout.
 #: * Extraction: a PDF is parsed for up to ``extract.PDF_MAX_SECONDS`` before the
 #:   read stops and says so. It was not budgeted here while the PDF page cap
 #:   (400) bounded it to ~15 s; the 981-page packet that cap cut off takes
@@ -580,6 +581,18 @@ def _check_drift(result, checksum_index):
 _ESCALATED_REASONS = {"blocked": "403", "rate_limited": "429"}
 
 
+def refused_with_empty_404(exc):
+    """True when ``exc`` carries a 404 with an empty body.
+
+    That earns the same single browser-fingerprint try as a 403, on the repo
+    owner's word, 2026-12-29 (issue #518; see ``ci_core.http.is_empty_404``). It
+    is not in ``_ESCALATED_REASONS`` because it has no fallback reason: when the
+    try fails it is an ordinary 404 again, and the archive is not asked.
+    """
+    resp = getattr(exc, "response", None)
+    return resp is not None and is_empty_404(resp)
+
+
 def _impersonation_fallback_content(url, timeout):
     """When the origin refuses an honest request, ask again with a browser TLS
     fingerprint and read the *live* page.
@@ -592,8 +605,8 @@ def _impersonation_fallback_content(url, timeout):
     to impersonation anyway, and ``impersonating_get`` reports that as a plain
     failure.
 
-    Scoped to a 403 or a 429 (``_ESCALATED_REASONS``), the same line
-    ``analysis/links.py`` draws. A 429 was out until 2026-11-15, as "a rate
+    Scoped to a 403, a 429 (``_ESCALATED_REASONS``) or a 404 with an empty body
+    (``refused_with_empty_404``), the same line ``analysis/links.py`` draws. A 429 was out until 2026-11-15, as "a rate
     limit, and changing fingerprint to slip one is abuse"; the repo owner put it
     in once the 429s actually met turned out to be identity blocks:
     www.yahoo.com/news and startribune.com answered 429 to a first request after
@@ -1122,6 +1135,8 @@ def _resolve_known_url(
     checksum_index = checksum_index if checksum_index is not None else {}
     verified_via = "direct"
     fallback_reason = None
+    # The status the reader is told about when a browser fingerprint was needed.
+    refused_status = None
     wb = None
     # Set by the two paths that read a live page — the direct fetch below and
     # the TLS-impersonation escalation. It stays empty on the Wayback fallback:
@@ -1206,15 +1221,18 @@ def _resolve_known_url(
         # a currency the run never established. Where escalation fails, the
         # archive still gets its turn immediately below and that trade is made
         # explicit in ``archive_provenance``.
+        refused_status = _ESCALATED_REASONS.get(reason)
+        if refused_with_empty_404(e):
+            refused_status = "an empty 404"
         escalated = (
-            _escalate(known_url, timeout, page_cache)
-            if reason in _ESCALATED_REASONS
-            else None
+            _escalate(known_url, timeout, page_cache) if refused_status else None
         )
         if escalated is not None:
             final_url, content, content_kind, coverage = escalated
             verified_via = "tls_impersonation"
-            fallback_reason = reason
+            # An empty 404 has no reason of its own; a browser got the page, so
+            # it was a block.
+            fallback_reason = reason or "blocked"
             # Ask archive.org about the page that actually served the content,
             # not the URL we started from. On the Honda run every one of these
             # was a Vertex `grounding-api-redirect`, and looking *that* up
@@ -1308,7 +1326,7 @@ def _resolve_known_url(
         result["origin_failure"] = fallback_reason
         result["reader_access"] = (
             "This source refused an ordinary automated request "
-            f"({_ESCALATED_REASONS[fallback_reason]}) and served "
+            f"({refused_status}) and served "
             "the page only to a browser-shaped client. The content read, "
             "checksummed and verified here is the live page, and a reader "
             "opening it in a normal browser will usually get through. But a host "
