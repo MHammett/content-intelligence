@@ -904,6 +904,48 @@ class TestAccessWallIsNotAMismatch:
         mock_mistral.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "reason, accepted",
+    [
+        (
+            "The claim's specific figures (75 percent, five hours) are not "
+            "addressed in the page content.",
+            False,
+        ),
+        ("The page does not mention this claim.", False),
+        (
+            "The page states the 600 million tons figure, matching the claim's "
+            "first part, but does not address the proportion from demolition.",
+            True,
+        ),
+        (
+            "The page explicitly states the map is U.S.-focused and does not "
+            "address international data.",
+            True,
+        ),
+    ],
+)
+def test_supports_is_not_accepted_when_its_own_reason_denies_the_claim(
+    reason, accepted
+):
+    """Issue #501: the quote was on the page, the figures were not."""
+    quote = "The review was requested by the chairman of the subcommittee."
+    with patch(
+        "ci_article_review.adapters.citation.resolver.llm.call_provider",
+        return_value={
+            "failed": False,
+            "data": {"verdict": "supports", "quote": quote, "reason": reason},
+        },
+    ):
+        info, _ = resolver._verify_relevance(
+            "About 75 percent of routes were blocked.",
+            quote,
+            {"mistral": {"api_key": "k"}},
+        )
+
+    assert info["checked"] is accepted
+
+
 def test_a_source_that_redirects_to_a_front_page_is_not_judged():
     """Issue #521: the front page does not support the claim, and saying so
     would be a finding against a document nobody read."""
