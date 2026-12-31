@@ -623,7 +623,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0.0,<2.0" },
     { name = "pyyaml", specifier = ">=6.0,<7.0" },
     { name = "requests", specifier = ">=2.31.0,<3.0" },
-    { name = "spn-client", specifier = ">=0.5.1,<0.6" },
+    { name = "spn-client", specifier = ">=0.5.2,<0.6" },
     { name = "trafilatura", marker = "extra == 'all'", specifier = ">=1.6" },
     { name = "trafilatura", marker = "extra == 'url'", specifier = ">=1.6" },
 ]
@@ -3549,14 +3549,14 @@ wheels = [
 
 [[package]]
 name = "spn-client"
-version = "0.5.1"
+version = "0.5.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/97/2bb91d52551c8ff88e52e48dfab0f952984b044362fa9554db08554c3e62/spn_client-0.5.1.tar.gz", hash = "sha256:b530a5a3a0112a91fccf84f2b5a5045c98c7c629dbf2db1dd8cf11de3110ad5c", size = 80766, upload-time = "2026-11-12T00:16:30.811Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/78/5c/8190dd5c7336672fb3aeaed81497d6edad66fcee2836f7472069d9cf363f/spn_client-0.5.2.tar.gz", hash = "sha256:740eee6bf05120cb7702d218b5fa2c90c6c848c53ea1d7ce23b2b2b7f015a305", size = 82156, upload-time = "2026-12-31T16:40:32.737Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4e/52/07ca051fbac9810b0df0c94befe794b082a382869270432f939d20f197dd/spn_client-0.5.1-py3-none-any.whl", hash = "sha256:2b4529c6b5b095d2fb11c757b6541acb59d1cd67e465b25b59bc71a3b0be39ca", size = 48260, upload-time = "2026-11-12T00:16:29.391Z" },
+    { url = "https://files.pythonhosted.org/packages/59/b0/7d0baf0a271aee567649fe81d1b5ce3e58243156917254c6f954ca580d15/spn_client-0.5.2-py3-none-any.whl", hash = "sha256:059886411e0f39c7758fd5fee88c2d662b8ebe71aad9e71a9c3a31232afecbdf", size = 48909, upload-time = "2026-12-31T16:40:31.487Z" },
 ]
 
 [[package]]
