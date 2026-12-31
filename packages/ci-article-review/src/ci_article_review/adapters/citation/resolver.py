@@ -943,6 +943,20 @@ def _short_figure_is_grounded(normalised_quote, content, claim):
     ) and normalised_quote in _normalise_for_match(content)
 
 
+#: A "reason" that says the claim, or its figures, are not on the page. Kept
+#: narrow on purpose: verifiers routinely add "though it does not specify X" to
+#: a correct "supports", and matching any negation caught 95 of 4,687 saved
+#: verdicts, nearly all of them right. This caught one, the wrong one (#501).
+_REASON_DENIES_CLAIM = re.compile(
+    r"\bclaim(?:'s|\u2019s)?\b(?![^.;]*\bwhich\b)[^.;]{0,100}?\b(?:is|are) not "
+    r"(?:explicitly |directly |specifically )?"
+    r"(?:addressed|mentioned|discussed|stated|covered|supported|confirmed|present|found)\b"
+    r"|\bpage(?: content)? does not (?:address|discuss|mention|support|confirm) "
+    r"(?:the|this) claim\b",
+    re.IGNORECASE,
+)
+
+
 def _verify_relevance(claim, content, api_keys, author=None, hints=()):
     """Ask a cheap/fast model whether ``content`` actually supports ``claim``.
 
@@ -1053,6 +1067,25 @@ def _verify_relevance(claim, content, api_keys, author=None, hints=()):
                 "This can mean the page is JavaScript-heavy, or that its content "
                 "attempted to influence the check; either way the source was not "
                 "confirmed."
+            ),
+        }, call_log_entry
+
+    reason = str(data.get("reason", ""))
+    if verdict in _SUPPORTING_VERDICTS and _REASON_DENIES_CLAIM.search(reason):
+        # The quote can be real and beside the point. "Could not assess", never
+        # "does not support": the verdict and its reason disagree, so neither
+        # one establishes anything about the source.
+        log.warning(
+            "Citation relevance check returned 'supports' while its reason says "
+            f"otherwise for claim '{claim[:50]}' — demoting to unverified. "
+            f"Reason: {reason[:200]!r}"
+        )
+        return {
+            "checked": False,
+            "reason": (
+                "relevance check said the page supports this claim, but its own "
+                f'reason says otherwise: "{reason}" The verdict was not accepted. '
+                "Open the source and check."
             ),
         }, call_log_entry
 
