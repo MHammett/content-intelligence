@@ -44,7 +44,7 @@ superseded:
     replacement: gpt-6-luna
   gpt-5.6-sol:
     replacement: gpt-6.1-sol
-    note: "gpt-6.1-sol (2026-09-29) is $2/$10 per MTok against 5.6-sol's $4/$20 promotional rate"
+    note: "gpt-6.1-sol (2026-09-29) is $2/$10 per MTok against 5.6-sol's $5/$30"
   gpt-5.6-terra:
     replacement: gpt-6.1-sol
     note: "no gpt-6 Terra; gpt-6.1-sol is $2/$10 per MTok against 5.6-terra's $2/$12"

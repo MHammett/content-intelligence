@@ -113,16 +113,16 @@ models:
   # had simply inherited gpt-5.5's price at launch and was never re-checked
   # after OpenAI cut it. Verified against developers.openai.com/api/docs/pricing
   # 2026-09-17: $4.00 in / $20.00 out / $0.40 cached, which OpenAI describes as
-  # "available at least through November 21, 2026". Standard (post-promotion)
-  # pricing is the old $5.00/$30.00. Re-check on or before that date: when the
-  # promotion lapses, the correct edit is to restore the 5.00/30.00/0.50 row.
+  # "available at least through November 21, 2026". Re-read 2026-12-31 on
+  # .../api/docs/models/gpt-5.6-sol: the promotion has lapsed, and it lists
+  # $5.00 in / $30.00 out / $0.50 cached, which this row now carries.
   #
   # The stale rate was not cosmetic. Re-costing the 2026-09-09 maximum-preset
   # run (18,167-char draft) against the corrected row moves it from $7.3741 to
   # $6.0884 — sol alone was overstating that run by $1.2857, 17% of its total.
   # Every cost figure this pipeline produced between the price cut and today is
   # high by a similar proportion wherever sol ran.
-  gpt-5.6-sol:           [4.00, 20.00,  0.40]    # PROMOTIONAL — see above; reverts to 5.00/30.00/0.50
+  gpt-5.6-sol:           [5.00, 30.00,  0.50]    # standard rate since the promotion lapsed
   gpt-5.6-terra:         [2.00, 12.00,  0.20]    # was 2.50/15.00 pre-cut
   gpt-5.6-luna:          [0.20,  1.20,  0.02]    # was 1.00/6.00 pre-cut
   #
@@ -177,9 +177,11 @@ models:
   #     rows have no third element, so a cached token bills in full: an
   #     over-report, by an amount nobody has measured (whether this pipeline's
   #     Gemini calls hit Google's implicit cache is not recorded).
-  gemini-3.8-flash:         [0.75,  3.75]
-  gemini-3.7-flash:         [0.75,  3.75]
-  gemini-3.6-flash:         [0.75,  3.75]
+  # 3.6, 3.7 and 3.8 Flash: introductory $0.75 / $3.75 ended 2026-12-31; standard
+  # from 2027-01-01. Read 2026-12-31 on cloud.google.com/model-garden/pricing.
+  gemini-3.8-flash:         [1.50,  7.50]
+  gemini-3.7-flash:         [1.50,  7.50]
+  gemini-3.6-flash:         [1.50,  7.50]
   gemini-3.5-flash-lite:    [0.30,  2.50]
   gemini-3.5-flash:         [1.50,  9.00]
   gemini-3.1-flash-lite:    [0.25,  1.50]

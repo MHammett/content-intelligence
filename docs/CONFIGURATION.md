@@ -1239,7 +1239,7 @@ Measured no more reproducible than `wide` at 3.4× the cost, so it is no longer 
 | gemini-2.5-pro | $0.025 | Retires on Vertex AI 2026-10-20; no preset runs it |
 | gpt-5.6-luna | $0.003 | [Measured](PROVIDERS.md#openai-required); reasons at `medium` unless an effort is set |
 | gpt-5.6-terra | $0.032 | [Measured](PROVIDERS.md#openai-required) |
-| gpt-5.6-sol | $0.056 | [Measured](PROVIDERS.md#openai-required); $4/$20 is a promotional rate |
+| gpt-5.6-sol | $0.080 | [Measured](PROVIDERS.md#openai-required), at the promotional rate that has since lapsed |
 | grok-4.3 | $0.010 | [Measured](PROVIDERS.md#grok--xai-optional) |
 | grok-4.6 | $0.020 | [Measured](PROVIDERS.md#grok--xai-optional); reasons at `high` unless an effort is set, and the reasoning tokens dominate the bill |
 | mistral-small-latest | $0.002 | [Measured](PROVIDERS.md#mistral-ai-required) |

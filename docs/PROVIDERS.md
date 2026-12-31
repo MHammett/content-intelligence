@@ -27,7 +27,7 @@ Skip optional sections for services you don't plan to use. The pipeline detects 
 
 | Model | Input | Output | Context | Presets | Notes |
 |---|---|---|---|---|---|
-| `gpt-5.6-sol` | $4.00/MTok | $20/MTok | 1.05M tokens | `maximum` (`reasoning_effort: xhigh`) | Highest capability. The rate is promotional: OpenAI's pricing page says it is available "at least through November 21, 2026" |
+| `gpt-5.6-sol` | $5.00/MTok | $30/MTok | 1.05M tokens | `maximum` (`reasoning_effort: xhigh`) | Highest capability. Its promotional $4 / $20 has lapsed (read 2026-12-31) |
 | `gpt-5.6-terra` | $2.00/MTok | $12/MTok | 1.05M tokens | `balanced` (`low`), `thorough` (`high`) | Best value; **recommended default** |
 | `gpt-5.6-luna` | $0.20/MTok | $1.20/MTok | 1.05M tokens | `economy`, `wide` (no effort set) | Economy option |
 
@@ -35,7 +35,7 @@ The gpt-5.6 family replaced gpt-5.5, gpt-5.4 and gpt-5.4-mini in the presets on 
 
 Reasoning is controlled via `reasoning_effort: none | low | medium | high | xhigh` in the model config. All three gpt-5.6 models default to `medium`, and the pipeline sends nothing when the setting is omitted, so an unset effort runs at `medium`, not `none`.
 
-**Expected cost:** measured per review call, tokens only, from saved runs and re-priced at the current rates: `gpt-5.6-luna` $0.004–$0.006, median $0.005 (12 calls, all on a 9,456-character draft); `gpt-5.6-terra` at `high` $0.064–$0.066 (3 calls, one 18,167-character draft); `gpt-5.6-sol` at `xhigh` $0.08–$1.30, median $0.33 (23 calls, drafts of 2,182–27,113 characters). Speed follows the same order: about 25s for luna, about 370s for sol at `xhigh`. Live web search, when you turn it on, is billed on top: OpenAI's pricing page lists $10 per 1,000 calls plus the search-content tokens at model rates.
+**Expected cost:** measured per review call, tokens only, from saved runs, at the rates of the time (`gpt-5.6-sol` was then $4 / $20 and now costs more): `gpt-5.6-luna` $0.004–$0.006, median $0.005 (12 calls, all on a 9,456-character draft); `gpt-5.6-terra` at `high` $0.064–$0.066 (3 calls, one 18,167-character draft); `gpt-5.6-sol` at `xhigh` $0.08–$1.30, median $0.33 (23 calls, drafts of 2,182–27,113 characters). Speed follows the same order: about 25s for luna, about 370s for sol at `xhigh`. Live web search, when you turn it on, is billed on top: OpenAI's pricing page lists $10 per 1,000 calls plus the search-content tokens at model rates.
 
 **What it does:** Voice/style review (detects AI-generated phrasing, hedging language, banned words) and completeness analysis (finds gaps a technically literate critic would notice). Optional web-search upgrade — see [CONFIGURATION.md](CONFIGURATION.md#openai-web-search).
 
@@ -69,7 +69,7 @@ Gemini's fact-check pass has Google Search grounding attached, so it can check c
 | `gemini-3.5-flash` | $1.50/MTok | $9.00/MTok | GA; what every preset runs, at a thinking level: `low` at `economy`, `wide` and `balanced`, `medium` at `thorough`, `high` at `maximum` |
 | `gemini-3.5-flash-lite` | $0.30/MTok | $2.50/MTok | GA; the client's default model and first fallback. At `low` it does not search, and at `medium` it searched 8 times where 3.5 Flash searched 82 (measured; see below) |
 | `gemini-3.1-flash-lite` | $0.25/MTok | $1.50/MTok | The last fallback. The Gemini API lists its shutdown for 2027-05-07, with 3.5 Flash-Lite as the replacement |
-| `gemini-3.6-flash`, `3.7-flash`, `3.8-flash` | $0.75/MTok until 2026-12-31, then $1.50 | $3.75/MTok, then $7.50 | GA, promotional through 2026-12-31; in no preset. 3.8 Flash at `high` returned malformed JSON on two attempts in a measured fact_check |
+| `gemini-3.6-flash`, `3.7-flash`, `3.8-flash` | $1.50/MTok | $7.50/MTok | GA, introductory $0.75 / $3.75 ended 2026-12-31; in no preset. 3.8 Flash at `high` returned malformed JSON on two attempts in a measured fact_check |
 | `gemini-2.5-flash`, `2.5-flash-lite`, `2.5-pro` | $0.30, $0.10, $1.25 | $2.50, $0.40, $10 | Listed to retire on Vertex AI on 2026-10-20; no preset runs them, and a config that pins one is warned |
 
 **Retirement.** Google Cloud's [Model versions and lifecycle](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/model-versions) page lists `gemini-2.5-pro`, `gemini-2.5-flash` and `gemini-2.5-flash-lite` for retirement on Vertex AI on **2026-10-20**, and names Gemini 3.5 Flash (for 2.5 Pro) and 3.5 Flash-Lite or 3.1 Flash-Lite (for 2.5 Flash) as replacements. Google says listed retirement dates may be extended but will not move earlier. The Gemini API's [deprecations](https://ai.google.dev/gemini-api/docs/deprecations) page listed no shutdown date for the 2.5 models on 2026-09-19. 3.5 Flash is listed to retire "May 19, 2027 or later" on Vertex AI, and 3.5 Flash-Lite "July 21, 2027 or later".
