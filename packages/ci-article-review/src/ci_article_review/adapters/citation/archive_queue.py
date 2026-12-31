@@ -206,7 +206,9 @@ def unfinished(entry, *, compare=False):
                 return "archive.org refused the request", _RATE_LIMITED_DELAY, False
             return "capture failed", _RATE_LIMITED_DELAY, True
         if outcome != wayback.ARCHIVE_ARCHIVED and (
-            wb.get("archived") is False or wb.get("snapshot_stale")
+            wb.get("archived") is False
+            or wb.get("snapshot_stale")
+            or wb.get("snapshot_is_error_capture")
         ):
             return "not requested", _RATE_LIMITED_DELAY, True
     if (

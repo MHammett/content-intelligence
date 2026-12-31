@@ -1946,6 +1946,8 @@ _SNAPSHOT_FIELDS = (
     "snapshot_ts",
     "snapshot_age_days",
     "snapshot_stale",
+    "snapshot_status",
+    "snapshot_is_error_capture",
 )
 
 
@@ -1992,11 +1994,21 @@ def _record_archived(wb, source):
     archived" without a URL to point at.
     """
     wb["archived"] = True
+    # What was known about an earlier snapshot says nothing about a new one.
+    if source.get("snapshot_url") != wb.get("snapshot_url"):
+        wb.pop("snapshot_status", None)
+        wb.pop("snapshot_is_error_capture", None)
     for key in _SNAPSHOT_FIELDS:
         if key in source:
             wb[key] = source[key]
     wb["archive_outcome"] = wayback.ARCHIVE_ARCHIVED
     wb["archive_outcome_detail"] = None
+    if wb.get("snapshot_is_error_capture"):
+        wb["archive_outcome"] = wayback.ARCHIVE_CAPTURE_FAILED
+        wb["archive_outcome_detail"] = (
+            f"archive.org captured an HTTP {wb.get('snapshot_status')} response, "
+            "not the document"
+        )
 
 
 def _archive_target(entry):
@@ -2660,6 +2672,7 @@ def _submit_missing_archives(
         and (
             r.get("wayback", {}).get("archived") is False
             or r.get("wayback", {}).get("snapshot_stale")
+            or r.get("wayback", {}).get("snapshot_is_error_capture")
         )
     ]
 

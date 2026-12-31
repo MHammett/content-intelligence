@@ -6623,9 +6623,9 @@ def archive_status_counts(results):
     counts = {"fresh": 0, "stale": 0, "missing": 0, "unchecked": 0}
     for entry in results or []:
         wb = entry.get("wayback") or {}
-        if wb.get("snapshot_url"):
+        if wb.get("snapshot_url") and not wb.get("snapshot_is_error_capture"):
             counts["stale" if wb.get("snapshot_stale") else "fresh"] += 1
-        elif wb.get("archived") is None:
+        elif wb.get("archived") is None and not wb.get("snapshot_is_error_capture"):
             counts["unchecked"] += 1
         else:
             counts["missing"] += 1

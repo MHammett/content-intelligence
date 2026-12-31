@@ -58,7 +58,9 @@ def _folder(handoff):
 
 
 def _status(wb):
-    if wb.get("snapshot_url"):
+    # A capture of a 403 block page is a snapshot of the refusal, not of the
+    # cited document (issue #494).
+    if wb.get("snapshot_url") and not wb.get("snapshot_is_error_capture"):
         return STATUS_STALE if wb.get("snapshot_stale") else STATUS_ARCHIVED
     if wb.get("archive_outcome") == wayback.ARCHIVE_PENDING:
         return STATUS_PENDING
@@ -69,6 +71,19 @@ def _status(wb):
 
 def _reason(wb):
     """Why a URL has no fresh snapshot, in the report's own words."""
+    if wb.get("snapshot_is_error_capture"):
+        return (
+            "the snapshot is a capture of an HTTP "
+            f"{wb.get('snapshot_status')} response, not of the document"
+        )
+    if wb.get("cdx_error"):
+        # The availability API never lists a revisit record, so without the
+        # capture index "no snapshot" is not established (issue #495).
+        rest = {k: v for k, v in wb.items() if k != "cdx_error"}
+        return (
+            f"{_reason(rest)}. archive.org's capture index could not be read, "
+            "so an existing snapshot may have been missed"
+        )
     detail = (wb.get("archive_outcome_detail") or "").strip()
     if detail:
         return detail

@@ -299,6 +299,8 @@ Every failure here degrades to "not established" and never fails the run.
 
 Deliberately not set: `email_result` and `wacz` (archive.org emails the account owner once per capture, and a run submits many citations), `wm-save-mywebarchive` (writes to the operator's personal archive), `capture_outlinks` (enormous added load for pages the article does not cite), `capture_screenshot` (nothing renders a screenshot URL yet, so it would be collected and discarded), `force_get` (captures JavaScript-rendered pages worse).
 
+**An error capture is not an archive.** A snapshot someone or something else made can still be of a 403 block page. When `check()` or a capture job reports a non-2xx status for it, `--archive-only` lists the URL as `missing`, with the status, and the archive gate fails on it. A job reports that status only with an spn-client newer than 0.5.1.
+
 `if_not_archived_within` was tried and rejected. It looks like a fit for `wayback_snapshot_stale_days`, but measured 2026-09-06 it makes archive.org answer `job_id: null` with *"The same snapshot had been made 177 hours ago"* while the identical request without it captures normally — so it removes information, and it is a second gate on a decision this pass has already made.
 
 **Capacity-aware pacing (authenticated only).** `GET /save/status/user` reports what the account can actually do right now:
