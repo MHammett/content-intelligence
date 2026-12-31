@@ -11,6 +11,7 @@ archive copy, and how to summarize a wayback result for a human reader.
 
 import logging
 import os
+import re
 import ssl
 import time
 from datetime import datetime, timezone
@@ -785,6 +786,38 @@ def _certificate_reason(err):
     a hand-built error has only its message.
     """
     return getattr(err, "verify_message", None) or str(err)
+
+
+#: Last path segments that name a directory's own page, so a redirect from one
+#: to the directory is a tidier address and not a lost document.
+_SAME_PAGE_SEGMENTS = re.compile(r"(?i)^(index\.\w+|default\.\w+|amp)$")
+
+
+def redirected_to_front_page(requested: str, landed: str) -> bool:
+    """True when a deep link ended on the site's root or a parent of its path.
+
+    What a site does when the document is unavailable or gone: every
+    cia.gov/readingroom document answered 302 to the reading room's front page
+    while it was down (issue #521). The answer is a 200, so only the address
+    gives it away. Not proof the page is dead, since it can come back.
+
+    A search-provider wrapper is excluded: its path says nothing about the page
+    it forwards to.
+    """
+    if not requested or not landed or "grounding-api-redirect" in requested:
+        return False
+    was, now = urlsplit(requested), urlsplit(landed)
+    before = [s for s in was.path.split("/") if s]
+    after = [s for s in now.path.split("/") if s]
+    if before and _SAME_PAGE_SEGMENTS.match(before[-1]):
+        before = before[:-1]
+    # A query on the landing address can name the document (/?p=5).
+    if not before or len(after) >= len(before) or now.query:
+        return False
+    if not after:
+        return True
+    host = lambda parts: (parts.hostname or "").removeprefix("www.")  # noqa: E731
+    return host(was) == host(now) and before[: len(after)] == after
 
 
 def certificate_failure_summary(exc):
