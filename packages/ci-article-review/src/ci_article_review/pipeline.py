@@ -5650,6 +5650,13 @@ def _print_draft_summary(
                     "404/410 — confirmed gone, and deliberately not substituted with "
                     "an archive copy. These need re-sourcing."
                 )
+            front_page = [lk for lk in links if lk.get("redirected_to_front_page")]
+            if front_page:
+                print(
+                    f"  Note: {len(front_page)} link(s) redirected to a front page "
+                    "or a parent page, so the document may not be there. Open "
+                    "them and check; this is not counted as dead."
+                )
             for lk in links:
                 if lk.get("verified_via") == "wayback_fallback":
                     # Never just "OK": the content came from archive.org, and
@@ -5659,6 +5666,8 @@ def _print_draft_summary(
                     status = (
                         f"OK (via archive: {label})" if label else "OK (via archive)"
                     )
+                elif lk.get("redirected_to_front_page"):
+                    status = "REDIRECTED TO FRONT PAGE"
                 elif lk.get("ok"):
                     status = "OK"
                 else:

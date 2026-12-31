@@ -23,6 +23,7 @@ from ..adapters.citation.wayback import (
     check as wayback_check,
     fallback_reason_for_exception,
     fallback_reason_for_status,
+    redirected_to_front_page,
 )
 
 log = logging.getLogger(__name__)
@@ -129,6 +130,8 @@ def _finalize_http_result(url, resp, timeout):
         "redirected_to": final_url if final_url != url else None,
         "verified_via": "direct",
     }
+    if result["ok"] and redirected_to_front_page(url, final_url):
+        result["redirected_to_front_page"] = True
     reason = fallback_reason_for_status(resp.status_code)
     if reason:
         _apply_wayback_fallback(result, url, reason, timeout)
@@ -258,13 +261,18 @@ def _escalate(url, refused, timeout):
     """
     impersonated = _wayback.polite_fetch(impersonating_get, url, timeout=timeout)
     if impersonated is not None:
-        return {
+        final_url = str(getattr(impersonated, "url", url))
+        result = {
             "status_code": impersonated.status_code,
             "ok": True,
             "error": None,
             "verified_via": "tls_impersonation",
-            "final_url": str(getattr(impersonated, "url", url)),
+            "final_url": final_url,
         }
+        if redirected_to_front_page(url, final_url):
+            result["redirected_to"] = final_url
+            result["redirected_to_front_page"] = True
+        return result
     result = _finalize_http_result(url, refused, timeout)
     # A refusal that was never actually escalated is a different fact about
     # this link than one that survived escalation, and only one of the two is
@@ -336,6 +344,9 @@ def validate_links(
       status_code   int   — HTTP status code (None on network error)
       ok            bool  — True when status < 400
       redirected_to str   — final URL if a redirect occurred
+      redirected_to_front_page bool — set when that URL is the site's root or a
+                            parent of the path asked for, so the document may
+                            not have been reached; ``ok`` stays True
       error         str   — set only on network error; still set when the link
                             was recovered from the archive, since the origin
                             really did fail

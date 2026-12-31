@@ -6,6 +6,7 @@ import pytest
 import requests
 
 from ci_article_review.analysis import links
+from ci_article_review.adapters.citation.wayback import redirected_to_front_page
 
 
 class TestExtractUrls:
@@ -411,6 +412,53 @@ class TestWaybackFallbackOnUnreadableOrigin:
         assert entry["verified_via"] == "wayback_fallback"
         assert entry["wayback"]["snapshot_stale"] is True
         assert entry["wayback"]["snapshot_age_days"] == 245
+
+
+class TestRedirectedToFrontPage:
+    """A deep link that ends on a front page is not a plain OK (issue #521)."""
+
+    @pytest.mark.parametrize(
+        "requested, landed",
+        [
+            (
+                "https://www.cia.gov/readingroom/print/968665",
+                "https://www.cia.gov/readingroom/",
+            ),
+            ("https://example.com/a/b/c", "https://www.example.com/a/b"),
+            ("https://example.com/a/b", "https://example.com/"),
+            ("https://old.example.com/report", "https://new.example.org/"),
+        ],
+    )
+    def test_a_deep_link_that_lost_its_path_is_flagged(self, requested, landed):
+        assert redirected_to_front_page(requested, landed)
+
+    @pytest.mark.parametrize(
+        "requested, landed",
+        [
+            ("http://example.com/a/b", "https://example.com/a/b"),
+            ("https://example.com/a/b", "https://www.example.com/a/b/"),
+            ("https://example.com/news/old-slug", "https://example.com/news/new-slug"),
+            ("https://example.com/", "https://example.com/en/"),
+            ("https://example.com/index.html", "https://example.com/"),
+            ("https://example.com/docs/index.html", "https://example.com/docs/"),
+            ("https://example.com/story/amp", "https://example.com/story"),
+            ("https://example.com/article/5", "https://example.com/?p=5"),
+            (
+                "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc",
+                "https://publisher.example/",
+            ),
+            ("https://example.com/a/b", ""),
+        ],
+    )
+    def test_an_ordinary_redirect_is_not(self, requested, landed):
+        assert not redirected_to_front_page(requested, landed)
+
+    def test_the_link_result_says_so_and_stays_ok(self):
+        url = "https://example.com/readingroom/print/968665"
+        resp = MagicMock(status_code=200, url="https://example.com/readingroom/")
+        result = links._finalize_http_result(url, resp, 5)
+        assert result["ok"] is True
+        assert result["redirected_to_front_page"] is True
 
 
 class TestBrowserTierEscalation:

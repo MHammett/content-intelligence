@@ -946,6 +946,41 @@ def test_supports_is_not_accepted_when_its_own_reason_denies_the_claim(
     assert info["checked"] is accepted
 
 
+def test_a_source_that_redirects_to_a_front_page_is_not_judged():
+    """Issue #521: the front page does not support the claim, and saying so
+    would be a finding against a document nobody read."""
+    page = _page_response("<p>" + "Welcome to the reading room. " * 40 + "</p>")
+    page.url = "https://www.cia.gov/readingroom/"
+    with (
+        patch(
+            "ci_article_review.adapters.citation.resolver.safe_get",
+            return_value=page,
+        ),
+        patch(
+            "ci_article_review.adapters.citation.resolver.wayback.check",
+            side_effect=_no_wayback,
+        ),
+        patch(
+            "ci_article_review.adapters.citation.resolver.llm.call_provider"
+        ) as mock_mistral,
+    ):
+        results = resolver.resolve_citations(
+            [
+                {
+                    "claim": "The agency released the file.",
+                    "known_url": "https://www.cia.gov/readingroom/print/968665",
+                }
+            ],
+            _SOURCES,
+            api_keys={"mistral": {"api_key": "k"}},
+        )
+
+    assert results[0]["verification"] == "unverifiable"
+    assert results[0]["content_kind"] == "front_page_redirect"
+    assert "https://www.cia.gov/readingroom/" in results[0]["note"]
+    mock_mistral.assert_not_called()
+
+
 def _http_error_response(status_code, content=b"<h1>Not found</h1>"):
     resp = MagicMock(content=content)
     resp.status_code = status_code
