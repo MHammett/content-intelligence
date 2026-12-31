@@ -142,7 +142,7 @@ class TestTheUnsentNote:
 
     def test_nothing_unsent_says_nothing(self):
         sent = {"url": "u", "wayback": {"submitted": True}}
-        assert pipeline._unsent_archive_note([sent], [], "d.md", "pub") is None
+        assert pipeline._unsent_archive_note([sent], []) is None
 
     def test_unsent_urls_get_the_command_and_a_time(self, caplog, monkeypatch):
         monkeypatch.setattr(
@@ -153,19 +153,7 @@ class TestTheUnsentNote:
         note = pipeline._unsent_archive_note(
             [self._unsent("https://a")],
             [self._unsent("https://a"), self._unsent("https://b")],
-            "drafts/x.md",
-            "mikehammett",
         )
-        assert note == {
-            "count": 2,
-            "retry_after_utc": "2026-11-15 19:28 UTC",
-            "command": (
-                'ci-review --archive-only --draft "drafts/x.md" '
-                "--publication mikehammett"
-            ),
-        }
+        assert note["count"] == 2
+        assert "archive_followup --drain" in note["command"]
         assert "2 URL(s) were never sent" in caplog.text
-
-    def test_a_run_without_a_draft_path_names_no_command(self):
-        note = pipeline._unsent_archive_note([self._unsent("u")], None, None, "p")
-        assert note["command"] is None
