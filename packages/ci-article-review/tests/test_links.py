@@ -556,6 +556,21 @@ class TestBrowserTierEscalation:
         assert result["verified_via"] == "direct"
         assert "origin_failure" not in result
 
+    def test_a_404_to_head_only_is_a_working_link(self):
+        """econpapers.repec.org: HEAD 404, GET 200 with the page."""
+        result, honest_get, browser = self._check(404, get=200)
+        honest_get.assert_called_once()
+        browser.assert_not_called()
+        assert result["ok"] is True
+        assert result["status_code"] == 200
+        assert result["verified_via"] == "direct"
+
+    def test_a_404_to_head_and_a_403_to_get_is_escalated(self):
+        page = MagicMock(status_code=200, url=self.URL)
+        result, _, browser = self._check(404, get=403, impersonated=page)
+        browser.assert_called_once()
+        assert result["verified_via"] == "tls_impersonation"
+
     def test_a_404_stays_a_404_when_the_second_request_fails(self):
         result, _, browser = self._check(404, get_error=requests.Timeout("slow"))
         browser.assert_not_called()

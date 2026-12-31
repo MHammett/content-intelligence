@@ -223,11 +223,12 @@ _ESCALATED_STATUSES = (403, 429)
 def _check_404(url, head_resp, timeout):
     """Tell a missing page from a server that refuses us with an empty 404.
 
-    A HEAD has no body either way, so this costs one honest GET. Only a 404
-    whose GET body is empty is escalated (``ci_core.http.is_empty_404``), on the
-    repo owner's word, 2026-12-29 (issue #518). Everything else, including an
-    escalation that fails, leaves the link reported as the 404 it was, with no
-    archive fallback.
+    A HEAD has no body either way, so this costs one honest GET, and the GET's
+    answer is the one reported: econpapers.repec.org answers HEAD with a 404 and
+    GET with the page. A 404 whose GET body is empty is escalated
+    (``ci_core.http.is_empty_404``), on the repo owner's word, 2026-12-29 (issue
+    #518). A GET that is still a 404, including after an escalation that fails,
+    leaves the link a 404 with no archive fallback.
     """
     try:
         with _wayback.polite_fetch(
@@ -238,13 +239,12 @@ def _check_404(url, head_resp, timeout):
             headers=DEFAULT_HEADERS,
             stream=True,
         ) as get_resp:
-            empty = is_empty_404(get_resp)
+            if get_resp.status_code in _ESCALATED_STATUSES or is_empty_404(get_resp):
+                return _escalate(url, get_resp, timeout)
+            return _finalize_http_result(url, get_resp, timeout)
     except Exception:  # noqa: BLE001 - any failure leaves the HEAD's answer
         # The HEAD already answered; a failed second request does not undo it.
-        empty = False
-    if empty:
-        return _escalate(url, head_resp, timeout)
-    return _finalize_http_result(url, head_resp, timeout)
+        return _finalize_http_result(url, head_resp, timeout)
 
 
 def _escalate(url, refused, timeout):
