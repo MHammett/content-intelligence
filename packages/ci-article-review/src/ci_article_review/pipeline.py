@@ -46,7 +46,7 @@ import threading
 import time
 
 import requests
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -105,6 +105,7 @@ from .analysis.webpage import build_handoff_from_url
 from . import fact_check_scope
 from .adapters.citation import draft_citations
 from .adapters.citation import archive_deferral
+from .adapters.citation.resolver import _archive_target
 from .adapters.citation import wayback
 from .adapters.cms import citation_pairs
 from . import ensemble_capture
@@ -4746,11 +4747,18 @@ def run_draft_pipeline(
         )
         if source_archive is not None:
             report["source_archive"] = source_archive
-        unsent = _unsent_archive_note(
-            citation_results, source_archive, handoff_path, publication_name
-        )
+        unsent = _unsent_archive_note(citation_results, source_archive)
         if unsent is not None:
             report["archive_unsent"] = unsent
+
+    # With a deferral open the unfinished work is queued when the pass after
+    # this review is started; without one, what was tried inline is.
+    if not offline and archive_deferral.active() is None:
+        _queue_unfinished(
+            list(citation_results or []) + (report.get("source_archive") or []),
+            config_dir,
+            publication_name,
+        )
 
     # One net status per claim, built here and only here: after consolidation
     # (Section 2 is final) and after citation resolution and re-ask (Section 9
@@ -5050,6 +5058,8 @@ def run_draft_pipeline(
         _start_archive_followup(
             paths["report_path"], deferred_items, config_dir, publication_name
         )
+    elif not offline:
+        _drain_archive_queue(pipeline_cfg)
 
     # Capture the raw ensemble beside the report so this run can be replayed.
     # Skipped on a replay: re-writing a capture from a capture adds nothing and
@@ -6613,12 +6623,93 @@ def archive_status_counts(results):
     return counts
 
 
+def _queue_unfinished(entries, config_dir, publication):
+    """Save every URL a pass wanted archived and did not finish (``archive_queue``,
+    issue #497), and drop saved ones it did finish. Returns how many are queued.
+
+    Never raises: archiving does not fail the run it follows."""
+    from .adapters.citation import archive_queue
+
+    root = _history_root()
+    try:
+        items = {}
+        for entry in entries or []:
+            if not (isinstance(entry, dict) and entry.get("url")):
+                continue
+            if entry.get("resolved") is False:
+                continue
+            wb = entry.get("wayback")
+            if not isinstance(wb, dict):
+                continue
+            left = archive_queue.unfinished(entry)
+            url = _archive_target(entry)
+            if left is None:
+                if url not in items:
+                    items[url] = None
+                continue
+            item = {
+                k: entry[k]
+                for k in ("url", "final_url", "checksum", "checksum_basis")
+                if k in entry
+            }
+            item.update(
+                capture=True,
+                citation=True,
+                compare="checksum" in item,
+                lookup=True,
+                retry=True,
+                wayback=dict(wb),
+            )
+            items[url] = item
+        finished = [url for url, item in items.items() if item is None]
+        queued = [item for item in items.values() if item is not None]
+        if finished and archive_queue.exists(root):
+            archive_queue.remove(root, finished)
+        if queued:
+            archive_queue.put(
+                root, queued, config_dir=config_dir, publication=publication
+            )
+        return len(queued)
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"Could not save the archiving queue: {exc}")
+        return 0
+
+
+def _drain_archive_queue(pipeline_cfg):
+    """Start the background pass on the queue, unless ``archive_followup`` is
+    off, in which case say how to drain it."""
+    from . import archive_followup
+    from .adapters.citation import archive_queue
+
+    root = _history_root()
+    if pipeline_cfg.get("archive_followup", True):
+        archive_followup.resume(root)
+    elif archive_queue.exists(root) and archive_queue.next_due(root):
+        log.info(
+            "Archiving queue has URLs waiting and pipeline.archive_followup is off. "
+            f'Run: python -m ci_article_review.archive_followup --drain "{root}"'
+        )
+
+
 def _start_archive_followup(report_path, items, config_dir, publication):
     """Write the run's deferred archive.org work and start the pass on it.
 
     Never raises: the review is done and saved, and archiving is the one part
     of it that can always be finished later by hand."""
     from . import archive_followup
+    from .adapters.citation import archive_queue
+
+    try:
+        # Saved before the pass starts, so a pass that never runs loses nothing.
+        archive_queue.put(
+            _history_root(),
+            archive_followup.queueable(items),
+            config_dir=config_dir,
+            publication=publication,
+            delay=archive_followup.QUEUE_DELAY,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning(f"Could not save the archiving queue: {exc}")
 
     try:
         work = archive_followup.write_work(
@@ -6640,24 +6731,13 @@ def _start_archive_followup(report_path, items, config_dir, publication):
         )
 
 
-#: How long after the breaker first opened the note below says to wait. A
-#: refused connection is archive.org closing the address, and spn-client holds
-#: its machine-wide breaker an hour for one (``_REFUSED_COOLDOWN_SECONDS``);
-#: a 429 trip is shorter, but an hour is safe for both and one number is easier
-#: to act on.
-_UNSENT_RETRY_AFTER = timedelta(hours=1)
-
-
-def _unsent_archive_note(citation_results, source_archive, draft_path, publication):
-    """Say which URLs the breaker kept from being archived, and how to finish.
+def _unsent_archive_note(citation_results, source_archive):
+    """Say which URLs the breaker kept from being archived.
 
     ``None`` when there are none. Otherwise logs a warning and returns
-    ``{"count", "retry_after_utc", "command"}`` for the report.
-
-    No queue is kept for these: every review and every ``--archive-only`` pass
-    works its URLs out from the draft again and archives what is still missing,
-    so the draft already is the list (issue #497). What was missing was being
-    told that a pass is needed, and when it is safe to run one.
+    ``{"count", "command"}`` for the report. The URLs are saved in the archiving
+    queue (``_queue_unfinished``), so ``command`` is only for someone who would
+    rather not wait for the background pass.
     """
     urls = set()
     for entry in list(citation_results or []) + list(source_archive or []):
@@ -6671,25 +6751,15 @@ def _unsent_archive_note(citation_results, source_archive, draft_path, publicati
             urls.add(entry["url"])
     if not urls:
         return None
-    first = wayback.breaker_summary().get("first_seen_open_utc")
-    try:
-        since = datetime.fromisoformat(first) if first else datetime.now(timezone.utc)
-    except ValueError:
-        since = datetime.now(timezone.utc)
-    retry_after = (since + _UNSENT_RETRY_AFTER).strftime("%Y-%m-%d %H:%M UTC")
     command = (
-        f'ci-review --archive-only --draft "{draft_path}" --publication {publication}'
-        if draft_path
-        else None
+        f'python -m ci_article_review.archive_followup --drain "{_history_root()}"'
     )
     log.warning(
         "%d URL(s) were never sent to archive.org because its breaker was open. "
-        "Nothing about them is known yet. To archive them, after %s run: %s",
+        "They are saved in the archiving queue and retried in the background.",
         len(urls),
-        retry_after,
-        command or "ci-review --archive-only on this draft",
     )
-    return {"count": len(urls), "retry_after_utc": retry_after, "command": command}
+    return {"count": len(urls), "command": command}
 
 
 def run_archive_only(
@@ -6783,6 +6853,7 @@ def run_archive_only(
     archive_requests = wayback.request_summary()
     if archive_requests:
         log.info(wayback.format_request_summary(archive_requests))
+    queued = _queue_unfinished(results, config_dir, publication_name)
 
     if results is None:
         print(
@@ -6881,6 +6952,18 @@ def run_archive_only(
             breaker=breaker,
             lookups=lookups,
         )
+    if queued:
+        print(
+            f"{queued} URL(s) not finished are saved in the archiving queue and "
+            f"retried in the background; nothing needs rerunning to archive them."
+            + (
+                " pipeline/archive.md shows what this pass saw; a later "
+                "--archive-only pass records the new snapshots."
+                if write_back and handoff is not None
+                else ""
+            )
+        )
+    _drain_archive_queue(config["pipeline"])
     print(f"\nEstimated cost: ${0.0:.4f} (no model calls)")
     return results
 

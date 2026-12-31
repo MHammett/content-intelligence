@@ -235,6 +235,7 @@ def no_background_archiving(monkeypatch):
 
     spawned = []
     monkeypatch.setattr(archive_followup, "spawn", lambda p: spawned.append(p))
+    monkeypatch.setattr(archive_followup, "spawn_drain", lambda p: spawned.append(p))
     archive_deferral.end()
     yield spawned
     archive_deferral.end()
