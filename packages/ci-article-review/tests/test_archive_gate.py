@@ -11,10 +11,13 @@ what the pipeline writes and what the gate reads fails here.
 import importlib.util
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from ci_article_review import github_archive
+from ci_article_review.adapters.citation import resolver, wayback
+from ci_article_review.pipeline import archive_status_counts
 from ci_core.github_repo import git_blob_sha
 
 TEMPLATE = (
@@ -320,3 +323,54 @@ def test_a_hand_copy_at_another_address_counts_when_the_draft_carries_it(
     )
     ok, lines = gate.check(root, SLUG)
     assert ok, lines
+
+
+_BLOCKED = {
+    "archived": True,
+    "snapshot_url": "https://web.archive.org/web/20261112000000/https://example.com/a",
+    "snapshot_status": "403",
+    "snapshot_is_error_capture": True,
+}
+
+
+def test_a_capture_of_a_block_page_is_not_archived():
+    """Issue #494."""
+    (row,) = github_archive.status_rows(
+        [{"marker": "1", "url": "https://example.com/a", "wayback": _BLOCKED}]
+    )
+
+    assert row["status"] == github_archive.STATUS_MISSING
+    assert "HTTP 403" in row["reason"]
+    assert archive_status_counts([{"wayback": _BLOCKED}])["missing"] == 1
+
+
+def test_a_missing_url_says_when_the_capture_index_could_not_be_read():
+    """Issue #495: an unlisted revisit record looks like no snapshot at all."""
+    wb = {"archived": False, "cdx_error": "429 Too Many Requests"}
+    (row,) = github_archive.status_rows(
+        [{"marker": "1", "url": "https://example.com/a", "wayback": wb}]
+    )
+
+    assert "may have been missed" in row["reason"]
+
+
+def test_a_job_that_captured_a_block_page_records_a_failed_capture():
+    entry = {"url": "https://example.com/a", "wayback": {"archived": False}}
+    status = {
+        "state": "success",
+        **{k: v for k, v in _BLOCKED.items() if k != "archived"},
+    }
+    with patch.object(resolver.wayback, "remember_lookup"):
+        resolver._record_job_status(entry, status)
+
+    assert entry["wayback"]["snapshot_is_error_capture"] is True
+    assert entry["wayback"]["archive_outcome"] == wayback.ARCHIVE_CAPTURE_FAILED
+
+
+def test_a_good_new_snapshot_clears_the_old_error_flag():
+    wb = dict(_BLOCKED)
+    resolver._record_archived(
+        wb, {"snapshot_url": "https://web.archive.org/web/20261231000000/x"}
+    )
+
+    assert "snapshot_is_error_capture" not in wb
