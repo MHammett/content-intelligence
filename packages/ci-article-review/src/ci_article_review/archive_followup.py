@@ -17,7 +17,14 @@ This process then:
 4. submits and compares at one request every ``REQUEST_INTERVAL_SECONDS``
    instead of the review's three, polling capture jobs far longer than a
    review can afford to;
-5. writes ``run_N_<ts>_archive_done.json`` beside the work file.
+5. writes ``run_N_<ts>_archive_done.json`` beside the work file;
+6. drains ``archive_queue``: whatever did not finish, here or in any earlier
+   pass (``--archive-only`` included), is tried again until it is done, waiting
+   out the breaker and each row's delay.
+
+The queue is what survives this process. If it is killed, the machine restarts,
+or it reaches ``MAX_DRAIN_SECONDS``, the next ``ci-review`` run starts another
+one (``resume``).
 
 The next review does not need to read that file. A completed capture is kept
 in the shared lookup store as the URL's new answer and a comparison in its
@@ -26,7 +33,8 @@ archive.org. A capture still running when this pass gives up is listed in the
 done file, and the next follow-up asks archive.org about its job instead of
 submitting the page again.
 
-Run by hand: ``python -m ci_article_review.archive_followup <work file>``.
+Run by hand: ``python -m ci_article_review.archive_followup <work file>``, or
+``--drain <history root>`` for the queue alone.
 """
 
 import argparse
@@ -36,12 +44,12 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from .adapters.citation import resolver, wayback
+from .adapters.citation import archive_queue, resolver, wayback
 
 log = logging.getLogger("archive_followup")
 
@@ -49,6 +57,7 @@ WORK_SUFFIX = "_archive_work.json"
 DONE_SUFFIX = "_archive_done.json"
 LOG_SUFFIX = "_archive.log"
 LOCK_FILENAME = "archive_followup.lock"
+DRAIN_LOG_FILENAME = "archive_queue.log"
 
 #: Gap between archive.org requests in this pass, against the review's 3s.
 #: Nothing waits on this process, so its pace can be as gentle as archive.org
@@ -62,6 +71,10 @@ MAX_BREAKER_WAIT_SECONDS = 4 * 3600
 #: How long to wait for another follow-up to finish before giving up.
 MAX_LOCK_WAIT_SECONDS = 6 * 3600
 _POLL_SLEEP_SECONDS = 60
+#: How long one process stays to drain the queue before leaving it to the next.
+MAX_DRAIN_SECONDS = 24 * 3600
+#: Rows queued by a review are left alone this long, for its own pass to take.
+QUEUE_DELAY = timedelta(hours=1)
 
 
 def work_path_for(report_path):
@@ -91,7 +104,47 @@ def spawn(work_path):
     command to run it by hand is in the log)."""
     work_path = Path(work_path)
     log_path = work_path.with_name(work_path.name.replace(WORK_SUFFIX, LOG_SUFFIX))
-    cmd = [sys.executable, "-m", "ci_article_review.archive_followup", str(work_path)]
+    return _detach([str(work_path)], log_path)
+
+
+def spawn_drain(history_root):
+    """Start a detached process that drains the queue. As ``spawn`` returns."""
+    root = Path(history_root).resolve()
+    return _detach(["--drain", str(root)], root / DRAIN_LOG_FILENAME)
+
+
+def resume(history_root):
+    """Start a drain if rows are waiting and no pass is working on them.
+
+    Every ``ci-review`` run calls this, so a queue left by a process that died,
+    or by a restart, does not wait for anyone to remember it. Returns the pid,
+    or None when there was nothing to start. Never raises."""
+    try:
+        if not (
+            archive_queue.exists(history_root) and archive_queue.next_due(history_root)
+        ):
+            return None
+        lock = FileLock(str(Path(history_root) / LOCK_FILENAME))
+        try:
+            lock.acquire(timeout=0)
+        except Timeout:
+            return None
+        lock.release()
+    except Exception as exc:  # noqa: BLE001 - archiving never fails a review
+        log.warning("Could not check the archiving queue: %s", exc)
+        return None
+    pid = spawn_drain(history_root)
+    if pid is not None:
+        log.info(
+            "Archiving queue: started a background pass (pid %s); log: %s",
+            pid,
+            Path(history_root) / DRAIN_LOG_FILENAME,
+        )
+    return pid
+
+
+def _detach(args, log_path):
+    cmd = [sys.executable, "-m", "ci_article_review.archive_followup", *args]
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     kwargs = {}
     if os.name == "nt":
@@ -123,7 +176,7 @@ def spawn(work_path):
     return proc.pid
 
 
-_ITEM_FLAGS = ("capture", "compare", "lookup", "citation")
+_ITEM_FLAGS = ("capture", "compare", "lookup", "citation", "retry")
 
 
 def _entry(item):
@@ -199,6 +252,19 @@ def _look_up(entries, stale_days):
         )
 
 
+def _look_up_again(entries, stale_days):
+    """``_look_up`` for a queued retry, asking the CDX index as well.
+
+    A capture made since the last try is often missing from the availability
+    API for hours, and without the second opinion it would be captured again."""
+    for entry in entries:
+        entry["wayback"] = wayback.check(
+            resolver._archive_target(entry),
+            cdx_fallback=True,
+            **({} if stale_days is None else {"stale_days": stale_days}),
+        )
+
+
 def _wait_for_breaker(max_wait, sleep=time.sleep):
     """Wait while archive.org's breaker is open. False if it never closed."""
     waited = 0.0
@@ -224,16 +290,7 @@ def _load_creds(work):
     return config["api_keys"].get("archive_org"), config["pipeline"]
 
 
-def run(work_path, *, sleep=time.sleep):
-    """Do the deferred work in ``work_path``. Returns the done file's path, or
-    None when the work could not start (another pass held the lock, or the
-    breaker never closed); the work file is left for a later attempt."""
-    work_path = Path(work_path)
-    work = json.loads(work_path.read_text(encoding="utf-8"))
-    history_root = Path(work["history_root"])
-    done_path = work_path.with_name(work_path.name.replace(WORK_SUFFIX, DONE_SUFFIX))
-    creds, pipeline_cfg = _load_creds(work)
-
+def _open(history_root, pipeline_cfg):
     wayback.reset_rate_limit_state()
     wayback.enable_shared_rate_limit(
         pipeline_cfg.get("wayback_shared_rate_limit", True)
@@ -241,6 +298,85 @@ def run(work_path, *, sleep=time.sleep):
     wayback.open_lookup_cache(
         history_root if pipeline_cfg.get("wayback_lookup_cache", True) else None
     )
+
+
+def _archive(items, creds, pipeline_cfg, history_root, done_path=None):
+    """Look up, capture and compare ``items``. Returns their entries."""
+    entries = [_entry(item) for item in items]
+    lookups = [e for e, i in zip(entries, items) if i.get("lookup")]
+    log.info(
+        "Archiving pass: %d lookup(s), %d capture(s), %d comparison(s) at one "
+        "request every %ss",
+        len(lookups),
+        sum(1 for i in items if i.get("capture")),
+        sum(1 for i in items if i.get("compare")),
+        REQUEST_INTERVAL_SECONDS,
+    )
+    stale_days = pipeline_cfg.get("wayback_snapshot_stale_days")
+    stale_days = None if stale_days is None else int(stale_days)
+    # Job ids the queued items carry, taken before a lookup writes over them.
+    pending = _prior_pending(history_root, exclude=done_path)
+    for entry, item in zip(entries, items):
+        wb = item.get("wayback") or {}
+        if item.get("retry") and wb.get("submission_job_id"):
+            if wb.get("archive_outcome") in (
+                wayback.ARCHIVE_PENDING,
+                wayback.ARCHIVE_SUBMITTED,
+            ):
+                pending[resolver._archive_target(entry)] = {
+                    "job_id": wb["submission_job_id"]
+                }
+    _look_up(
+        [e for e, i in zip(entries, items) if i.get("lookup") and not i.get("retry")],
+        stale_days,
+    )
+    _look_up_again([e for e, i in zip(entries, items) if i.get("retry")], stale_days)
+    # A citation looked up here is offered for capture too; the resolver
+    # submits only the ones the lookup found missing or stale. A URL only
+    # the link check cited is never captured, as in a review.
+    captures = [
+        e
+        for e, i in zip(entries, items)
+        if i.get("capture") or (i.get("lookup") and i.get("citation"))
+    ]
+    resolver._submit_missing_archives(
+        captures,
+        creds,
+        history_root,
+        pipeline_cfg.get("wayback_capture"),
+        prior_pending=pending,
+    )
+    resolver._verify_archive_matches(entries)
+    return entries
+
+
+def queueable(items):
+    """The items worth keeping if unfinished: a URL only the link check looked
+    up was never going to be captured."""
+    return [i for i in items if i.get("capture") or i.get("citation")]
+
+
+def _settle(history_root, items, entries):
+    for item, entry in zip(items, entries):
+        url = resolver._archive_target(item)
+        if archive_queue.settle(history_root, url, item, entry) == "gave_up":
+            log.warning("Archiving queue: giving up on %s", url)
+    left = sum(1 for r in archive_queue.rows(history_root) if not r["gave_up"])
+    if left:
+        log.info("Archiving queue: %d URL(s) still to do", left)
+
+
+def run(work_path, *, sleep=time.sleep):
+    """Do the deferred work in ``work_path``. Returns the done file's path, or
+    None when the work could not start (another pass held the lock, or the
+    breaker never closed); what it held is in the queue for a later pass."""
+    work_path = Path(work_path)
+    work = json.loads(work_path.read_text(encoding="utf-8"))
+    history_root = Path(work["history_root"])
+    done_path = work_path.with_name(work_path.name.replace(WORK_SUFFIX, DONE_SUFFIX))
+    creds, pipeline_cfg = _load_creds(work)
+
+    _open(history_root, pipeline_cfg)
     lock = FileLock(str(history_root / LOCK_FILENAME))
     try:
         lock.acquire(timeout=MAX_LOCK_WAIT_SECONDS)
@@ -248,39 +384,19 @@ def run(work_path, *, sleep=time.sleep):
         log.warning("Another archiving pass held the lock too long; giving up")
         return None
     try:
+        items = work["items"]
+        kept = queueable(items)
+        archive_queue.put(
+            history_root,
+            kept,
+            config_dir=work["config_dir"],
+            publication=work["publication"],
+        )
         if not _wait_for_breaker(MAX_BREAKER_WAIT_SECONDS, sleep=sleep):
-            log.warning("archive.org's breaker never closed; giving up for now")
+            log.warning("archive.org's breaker never closed; the queue keeps the work")
             return None
         _slow_down()
-        items = work["items"]
-        entries = [_entry(item) for item in items]
-        lookups = [e for e, i in zip(entries, items) if i.get("lookup")]
-        log.info(
-            "Archiving pass: %d lookup(s), %d capture(s), %d comparison(s) at one "
-            "request every %ss",
-            len(lookups),
-            sum(1 for i in items if i.get("capture")),
-            sum(1 for i in items if i.get("compare")),
-            REQUEST_INTERVAL_SECONDS,
-        )
-        stale_days = pipeline_cfg.get("wayback_snapshot_stale_days")
-        _look_up(lookups, None if stale_days is None else int(stale_days))
-        # A citation looked up here is offered for capture too; the resolver
-        # submits only the ones the lookup found missing or stale. A URL only
-        # the link check cited is never captured, as in a review.
-        captures = [
-            e
-            for e, i in zip(entries, items)
-            if i.get("capture") or (i.get("lookup") and i.get("citation"))
-        ]
-        resolver._submit_missing_archives(
-            captures,
-            creds,
-            history_root,
-            pipeline_cfg.get("wayback_capture"),
-            prior_pending=_prior_pending(history_root, exclude=done_path),
-        )
-        resolver._verify_archive_matches(entries)
+        entries = _archive(items, creds, pipeline_cfg, history_root, done_path)
         done = {
             "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "work": work_path.name,
@@ -289,6 +405,11 @@ def run(work_path, *, sleep=time.sleep):
             "items": entries,
         }
         done_path.write_text(json.dumps(done, indent=2), encoding="utf-8")
+        _settle(
+            history_root,
+            kept,
+            [e for e, i in zip(entries, items) if i in kept],
+        )
         log.info("Archiving pass done: %s", done_path)
         return done_path
     finally:
@@ -296,18 +417,95 @@ def run(work_path, *, sleep=time.sleep):
         wayback.close_lookup_cache()
 
 
+def _drain_group(history_root, rows, config_dir, publication):
+    try:
+        creds, pipeline_cfg = _load_creds(
+            {"config_dir": config_dir, "publication": publication}
+        )
+    except Exception as exc:  # noqa: BLE001 - a deleted config dir, say
+        log.warning(
+            "Could not read the config in %s (%s); archiving without "
+            "archive.org credentials",
+            config_dir,
+            exc,
+        )
+        creds, pipeline_cfg = None, {}
+    _open(history_root, pipeline_cfg)
+    try:
+        _slow_down()
+        items = [item for _, item, _, _ in rows]
+        entries = _archive(items, creds, pipeline_cfg, history_root)
+        _settle(history_root, items, entries)
+    finally:
+        wayback.close_lookup_cache()
+
+
+def drain(history_root, *, sleep=time.sleep):
+    """Work through the queue until nothing is waiting, or ``MAX_DRAIN_SECONDS``
+    of waiting has passed. Returns the number of rows still waiting."""
+    history_root = Path(history_root)
+    lock = FileLock(str(history_root / LOCK_FILENAME))
+    waited = 0.0
+    while True:
+        try:
+            lock.acquire(timeout=MAX_LOCK_WAIT_SECONDS)
+        except Timeout:
+            log.warning("Another archiving pass held the lock too long; giving up")
+            break
+        try:
+            rows = archive_queue.due(history_root)
+            if rows:
+                wayback.reset_rate_limit_state()
+                wayback.enable_shared_rate_limit()
+                if not _wait_for_breaker(MAX_BREAKER_WAIT_SECONDS, sleep=sleep):
+                    log.warning("archive.org's breaker never closed; giving up")
+                    break
+                groups = {}
+                for row in rows:
+                    groups.setdefault((row[2], row[3]), []).append(row)
+                for (config_dir, publication), group in groups.items():
+                    _drain_group(history_root, group, config_dir, publication)
+                continue
+        finally:
+            lock.release()
+        due = archive_queue.next_due(history_root)
+        if due is None:
+            log.info("Archiving queue: nothing waiting")
+            return 0
+        wait = max((due - archive_queue.now()).total_seconds(), 1.0)
+        if waited + wait > MAX_DRAIN_SECONDS:
+            break
+        log.info("Archiving queue: next try in %d min", wait // 60)
+        sleep(wait)
+        waited += wait
+    left = sum(1 for r in archive_queue.rows(history_root) if not r["gave_up"])
+    log.info("Archiving queue: %d URL(s) left for the next run to pick up", left)
+    return left
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="python -m ci_article_review.archive_followup"
     )
-    parser.add_argument("work", help="a run_N_<ts>_archive_work.json")
+    parser.add_argument("work", nargs="?", help="a run_N_<ts>_archive_work.json")
+    parser.add_argument(
+        "--drain", metavar="HISTORY_ROOT", help="work through the saved queue only"
+    )
     args = parser.parse_args(argv)
+    if bool(args.work) == bool(args.drain):
+        parser.error("give a work file or --drain HISTORY_ROOT")
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         stream=sys.stderr,
     )
-    return 0 if run(args.work) else 1
+    if args.drain:
+        drain(args.drain)
+        return 0
+    done = run(args.work)
+    # Whatever this pass or an earlier one left unfinished.
+    drain(json.loads(Path(args.work).read_text(encoding="utf-8"))["history_root"])
+    return 0 if done else 1
 
 
 if __name__ == "__main__":
