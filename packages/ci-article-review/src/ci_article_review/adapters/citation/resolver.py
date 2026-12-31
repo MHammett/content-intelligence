@@ -69,6 +69,12 @@ _UNVERIFIABLE_NOTES = {
         "was NOT assessed — this is not evidence the source fails to support the "
         "claim. Verify manually before citing."
     ),
+    "front_page_redirect": (
+        "The address redirected to a front page or a parent page ({landed}), so "
+        "the document itself was not read. Relevance was NOT assessed — this is "
+        "not evidence the source fails to support the claim. Open the link and "
+        "check before citing."
+    ),
     "default": (
         "Source URL fetched and checksummed, but produced no readable text. "
         "Relevance was NOT assessed — this is not evidence the source fails to "
@@ -943,6 +949,20 @@ def _short_figure_is_grounded(normalised_quote, content, claim):
     ) and normalised_quote in _normalise_for_match(content)
 
 
+#: A "reason" that says the claim, or its figures, are not on the page. Kept
+#: narrow on purpose: verifiers routinely add "though it does not specify X" to
+#: a correct "supports", and matching any negation caught 95 of 4,687 saved
+#: verdicts, nearly all of them right. This caught one, the wrong one (#501).
+_REASON_DENIES_CLAIM = re.compile(
+    r"\bclaim(?:'s|\u2019s)?\b(?![^.;]*\bwhich\b)[^.;]{0,100}?\b(?:is|are) not "
+    r"(?:explicitly |directly |specifically )?"
+    r"(?:addressed|mentioned|discussed|stated|covered|supported|confirmed|present|found)\b"
+    r"|\bpage(?: content)? does not (?:address|discuss|mention|support|confirm) "
+    r"(?:the|this) claim\b",
+    re.IGNORECASE,
+)
+
+
 def _verify_relevance(claim, content, api_keys, author=None, hints=()):
     """Ask a cheap/fast model whether ``content`` actually supports ``claim``.
 
@@ -1053,6 +1073,25 @@ def _verify_relevance(claim, content, api_keys, author=None, hints=()):
                 "This can mean the page is JavaScript-heavy, or that its content "
                 "attempted to influence the check; either way the source was not "
                 "confirmed."
+            ),
+        }, call_log_entry
+
+    reason = str(data.get("reason", ""))
+    if verdict in _SUPPORTING_VERDICTS and _REASON_DENIES_CLAIM.search(reason):
+        # The quote can be real and beside the point. "Could not assess", never
+        # "does not support": the verdict and its reason disagree, so neither
+        # one establishes anything about the source.
+        log.warning(
+            "Citation relevance check returned 'supports' while its reason says "
+            f"otherwise for claim '{claim[:50]}' — demoting to unverified. "
+            f"Reason: {reason[:200]!r}"
+        )
+        return {
+            "checked": False,
+            "reason": (
+                "relevance check said the page supports this claim, but its own "
+                f'reason says otherwise: "{reason}" The verdict was not accepted. '
+                "Open the source and check."
             ),
         }, call_log_entry
 
@@ -1358,6 +1397,16 @@ def _resolve_known_url(
             f"({label}). The checksum and any relevance verdict describe the "
             f"archived copy.{staleness}"
         )
+
+    if wayback.redirected_to_front_page(known_url, final_url):
+        # Checking the claim against the front page would report that the
+        # *source* does not support it (issue #521).
+        result["verification"] = "unverifiable"
+        result["content_kind"] = "front_page_redirect"
+        result["note"] = _UNVERIFIABLE_NOTES["front_page_redirect"].format(
+            landed=final_url
+        )
+        return _check_drift(result, checksum_index)
 
     if extract.looks_like_access_wall(content):
         # A CAPTCHA/paywall interstitial served as HTTP 200. It extracts into

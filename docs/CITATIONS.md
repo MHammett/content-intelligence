@@ -136,6 +136,8 @@ The source URL fetched and checksummed fine, but no judgement about it was possi
 - the document is a PDF with no extractable text layer (a pure scan, or password-protected);
 - the page is JavaScript-rendered, paywalled, or otherwise yielded no article text;
 - the response was a bot-check, CAPTCHA, or paywall interstitial served as HTTP 200 rather than the document itself (`content_kind: "access_wall"`);
+- the address redirected to the site's front page or a parent of its path, so the document was not reached (`content_kind: "front_page_redirect"`). Link validation lists the same link as `REDIRECTED TO FRONT PAGE`, not as dead, because the page can come back;
+- the verifier answered "supports" but its own reason says the claim or its figures are not on the page. Only that plain phrasing is caught;
 - no Mistral API key is configured, or the relevance call failed or returned an unparseable verdict.
 
 `resolved` stays `true` — a real document was fetched, and it is still archived and shown to you for manual checking. But nothing was confirmed and, importantly, **nothing was refuted**.
