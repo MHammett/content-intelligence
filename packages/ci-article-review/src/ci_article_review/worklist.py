@@ -345,6 +345,15 @@ _UNREADABLE = {
         "Open it yourself and see which it is.",
         None,
     ),
+    "front_page_redirect": (
+        HUMAN,
+        "The address redirected to the site's front page or a parent page, so "
+        "the document was never read. The site may be down for maintenance, or "
+        "the document may have moved or been removed.",
+        "Open it, and if the document is gone, find its new address or an "
+        "archived copy.",
+        None,
+    ),
     "pdf": (
         TOOLING,
         "It is a PDF and no text came out of it — a scan with no text layer, a "
@@ -380,14 +389,21 @@ _UNREADABLE = {
     ),
 }
 
-_UNREADABLE_ORDER = ("access_wall", "pdf", "html", "relevance_failed", "default")
+_UNREADABLE_ORDER = (
+    "access_wall",
+    "front_page_redirect",
+    "pdf",
+    "html",
+    "relevance_failed",
+    "default",
+)
 
 
 def _unreadable_reason(citation):
     """Which ``_UNREADABLE`` key a fetched-but-unread citation belongs to."""
     kind = citation.get("content_kind")
-    if kind == "access_wall":
-        return "access_wall"
+    if kind in ("access_wall", "front_page_redirect"):
+        return kind
     if citation.get("relevance_check"):
         return "relevance_failed"
     return kind if kind in _UNREADABLE else "default"

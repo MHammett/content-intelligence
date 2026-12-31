@@ -69,6 +69,12 @@ _UNVERIFIABLE_NOTES = {
         "was NOT assessed — this is not evidence the source fails to support the "
         "claim. Verify manually before citing."
     ),
+    "front_page_redirect": (
+        "The address redirected to a front page or a parent page ({landed}), so "
+        "the document itself was not read. Relevance was NOT assessed — this is "
+        "not evidence the source fails to support the claim. Open the link and "
+        "check before citing."
+    ),
     "default": (
         "Source URL fetched and checksummed, but produced no readable text. "
         "Relevance was NOT assessed — this is not evidence the source fails to "
@@ -1358,6 +1364,16 @@ def _resolve_known_url(
             f"({label}). The checksum and any relevance verdict describe the "
             f"archived copy.{staleness}"
         )
+
+    if wayback.redirected_to_front_page(known_url, final_url):
+        # Checking the claim against the front page would report that the
+        # *source* does not support it (issue #521).
+        result["verification"] = "unverifiable"
+        result["content_kind"] = "front_page_redirect"
+        result["note"] = _UNVERIFIABLE_NOTES["front_page_redirect"].format(
+            landed=final_url
+        )
+        return _check_drift(result, checksum_index)
 
     if extract.looks_like_access_wall(content):
         # A CAPTCHA/paywall interstitial served as HTTP 200. It extracts into
