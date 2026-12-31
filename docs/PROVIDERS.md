@@ -27,7 +27,7 @@ Skip optional sections for services you don't plan to use. The pipeline detects 
 
 | Model | Input | Output | Context | Presets | Notes |
 |---|---|---|---|---|---|
-| `gpt-5.6-sol` | $4.00/MTok | $20/MTok | 1.05M tokens | `maximum` (`reasoning_effort: xhigh`) | Highest capability. The rate is promotional: OpenAI's pricing page says it is available "at least through November 21, 2026" |
+| `gpt-5.6-sol` | $5.00/MTok | $30/MTok | 1.05M tokens | `maximum` (`reasoning_effort: xhigh`) | Highest capability. Its promotional $4 / $20 has lapsed (read 2026-12-31) |
 | `gpt-5.6-terra` | $2.00/MTok | $12/MTok | 1.05M tokens | `balanced` (`low`), `thorough` (`high`) | Best value; **recommended default** |
 | `gpt-5.6-luna` | $0.20/MTok | $1.20/MTok | 1.05M tokens | `economy`, `wide` (no effort set) | Economy option |
 
