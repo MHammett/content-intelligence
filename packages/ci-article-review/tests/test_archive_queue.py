@@ -117,6 +117,44 @@ class TestWhatIsUnfinished:
     def test_it_is_not(self, wb):
         assert archive_queue.unfinished({"url": URL, "wayback": dict(wb)}) is None
 
+    @pytest.mark.parametrize(
+        "code, detail, tries",
+        [
+            (
+                "error:no-request",
+                f"The target server blocks access to {URL}. (HTTP status=403)",
+                2,
+            ),
+            (
+                "error:not-found",
+                f"The target server cannot find {URL}. (HTTP status=404)",
+                2,
+            ),
+            ("error:no-request", "Job failed.", 6),
+            (
+                "please try again in ~10 min. crawling this host is paused",
+                "Job failed.",
+                6,
+            ),
+        ],
+    )
+    def test_a_site_refusal_is_given_up_on_sooner(self, tmp_path, code, detail, tries):
+        entry = {
+            "url": URL,
+            "wayback": {
+                "archived": False,
+                "archive_outcome": wayback.ARCHIVE_CAPTURE_FAILED,
+                "capture_error_code": code,
+                "archive_outcome_detail": detail,
+            },
+        }
+        _put(tmp_path, _item())
+        for _ in range(tries - 1):
+            assert archive_queue.settle(tmp_path, URL, _item(), entry) == "queued"
+        assert archive_queue.settle(tmp_path, URL, _item(), entry) != "queued"
+        (row,) = archive_queue.rows(tmp_path)
+        assert (row["gave_up"], row["attempts"]) == (1, tries)
+
     def test_a_non_public_address_is_never_queued(self):
         entry = {
             "url": "http://10.0.0.1/x",
