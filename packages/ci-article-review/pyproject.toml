@@ -75,6 +75,8 @@ ci-discover = "ci_article_review.discover:main"
 # models still answer — before paying for a full run — could not be run.
 ci-probe = "ci_article_review.probe:main"
 ci-review = "ci_article_review.pipeline:cli"
+# What the archiver is doing, and which article it does next.
+ci-archive = "ci_article_review.archive_cli:main"
 ci-history-report = "ci_article_review.history_analytics:main"
 ci-voice-patterns = "ci_article_review.voice_pattern_report:main"
 ci-markers = "ci_article_review.markers:main"

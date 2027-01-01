@@ -214,8 +214,11 @@ class TestTheDrain:
             publication="pub",
         )
         assert archive_followup.run(work) is None
-        # A URL only the link check cited was never going to be captured.
-        assert [r["url"] for r in archive_queue.rows(tmp_path)] == [URL]
+        # Both wait: the link check's URL still gets its one lookup, and is
+        # dropped after it rather than captured.
+        assert sorted(r["url"] for r in archive_queue.rows(tmp_path)) == sorted(
+            [URL, "https://link.example/only"]
+        )
 
 
 class TestResume:

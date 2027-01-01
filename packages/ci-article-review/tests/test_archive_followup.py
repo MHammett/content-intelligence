@@ -18,7 +18,12 @@ import spn_client.client as engine
 from filelock import FileLock
 
 from ci_article_review import archive_followup, pipeline
-from ci_article_review.adapters.citation import archive_deferral, resolver, wayback
+from ci_article_review.adapters.citation import (
+    archive_deferral,
+    archive_queue,
+    resolver,
+    wayback,
+)
 from ci_core.http import HOST_NON_PUBLIC, HOST_PUBLIC
 
 # The real one, taken before conftest's autouse fixture replaces it.
@@ -246,13 +251,13 @@ class TestTheFollowUpPass:
             == archive_followup.CAPTURE_POLL_SECONDS
         )
 
-    def test_a_second_pass_waits_for_the_first(self, tmp_path, monkeypatch):
+    def test_a_second_pass_hands_its_work_to_the_first(self, tmp_path):
         work = _work(tmp_path, [self._item()])
-        monkeypatch.setattr(archive_followup, "MAX_LOCK_WAIT_SECONDS", 0.1)
         with FileLock(str(tmp_path / archive_followup.LOCK_FILENAME)):
             with patch(f"{W}.submit") as submit:
                 assert archive_followup.run(work) is None
         assert not submit.called
+        assert [r["url"] for r in archive_queue.rows(tmp_path)] == [URL]
 
     def test_it_waits_out_an_open_breaker(self, tmp_path, monkeypatch):
         states = iter([True, True, False])

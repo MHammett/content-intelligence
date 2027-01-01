@@ -105,6 +105,8 @@ from .analysis.webpage import build_handoff_from_url
 from . import fact_check_scope
 from .adapters.citation import draft_citations
 from .adapters.citation import archive_deferral
+from .adapters.citation import archive_jobs
+from .adapters.citation import archive_queue
 from .adapters.citation.resolver import _archive_target
 from .adapters.citation import wayback
 from .adapters.cms import citation_pairs
@@ -6511,9 +6513,9 @@ def archive_draft_sources(
         for url in entry["urls"]
     ]
     checked = {}
-    for _, url in targets:
-        if url in checked or url in handled:
-            continue
+    wanted = list(dict.fromkeys(u for _, u in targets if u not in handled))
+    for number, url in enumerate(wanted, 1):
+        archive_jobs.progress("lookup", number, len(wanted), url)
         prior = known.get(url)
         if isinstance(prior, dict) and prior.get("archived") is not None:
             checked[url] = dict(prior)
@@ -6632,13 +6634,22 @@ def archive_status_counts(results):
     return counts
 
 
-def _queue_unfinished(entries, config_dir, publication):
+def _archive_label(draft_path, handoff):
+    """What ``ci-archive`` calls this article: the document repository's slug,
+    else the draft file's name."""
+    if handoff is not None:
+        slug = (handoff.get("document_source") or {}).get("slug")
+        return slug or "github round"
+    return Path(draft_path).stem
+
+
+def _queue_unfinished(
+    entries, config_dir, publication, *, priority=archive_queue.REVIEW, label=None
+):
     """Save every URL a pass wanted archived and did not finish (``archive_queue``,
     issue #497), and drop saved ones it did finish. Returns how many are queued.
 
     Never raises: archiving does not fail the run it follows."""
-    from .adapters.citation import archive_queue
-
     root = _history_root()
     try:
         items = {}
@@ -6676,7 +6687,12 @@ def _queue_unfinished(entries, config_dir, publication):
             archive_queue.remove(root, finished)
         if queued:
             archive_queue.put(
-                root, queued, config_dir=config_dir, publication=publication
+                root,
+                queued,
+                config_dir=config_dir,
+                publication=publication,
+                priority=priority,
+                label=label,
             )
         return len(queued)
     except Exception as exc:  # noqa: BLE001
@@ -6716,6 +6732,7 @@ def _start_archive_followup(report_path, items, config_dir, publication):
             config_dir=config_dir,
             publication=publication,
             delay=archive_followup.QUEUE_DELAY,
+            label=Path(report_path).parent.name,
         )
     except Exception as exc:  # noqa: BLE001
         log.warning(f"Could not save the archiving queue: {exc}")
@@ -6847,14 +6864,23 @@ def run_archive_only(
         if config["pipeline"].get("wayback_lookup_cache", True)
         else None
     )
+    label = _archive_label(draft_path, handoff)
     try:
-        results = archive_draft_sources(
-            text,
-            api_keys,
-            capture_settings,
-            cdx_fallback=True,
-            prior_pending=prior,
-        )
+        # Urgent: somebody is waiting on this answer, so the background
+        # archiver steps aside while it runs.
+        with archive_jobs.register(
+            _history_root(),
+            "archive-only",
+            label=label,
+            priority=archive_queue.URGENT,
+        ):
+            results = archive_draft_sources(
+                text,
+                api_keys,
+                capture_settings,
+                cdx_fallback=True,
+                prior_pending=prior,
+            )
     finally:
         lookups = wayback.lookup_cache_summary()
         wayback.close_lookup_cache()
@@ -6862,7 +6888,13 @@ def run_archive_only(
     archive_requests = wayback.request_summary()
     if archive_requests:
         log.info(wayback.format_request_summary(archive_requests))
-    queued = _queue_unfinished(results, config_dir, publication_name)
+    queued = _queue_unfinished(
+        results,
+        config_dir,
+        publication_name,
+        priority=archive_queue.URGENT,
+        label=label,
+    )
 
     if results is None:
         print(
