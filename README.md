@@ -1112,6 +1112,7 @@ content-intelligence/
 │   │   │   ├── chat_export.py         reads a claude.ai data export for ci-docs import scan (--chat-export)
 │   │   │   ├── history_import.py      ci-docs import scan/check: merge an article's local sources into an editable plan
 │   │   │   ├── history_apply.py       ci-docs import apply: write a checked plan as merged, dated pull requests; resumes from the plan
+│   │   │   ├── archive_notify.py      the Windows toast: finished, blocked, needs you
 │   │   │   ├── archive_cli.py         ci-archive: what is archiving, what is queued, what goes next
 │   │   │   ├── history_analytics.py   cross-run analytics over pipeline_history/ (ci-history-report)
 │   │   │   ├── prompt_date.py         puts today's date ahead of every review prompt
@@ -1152,6 +1153,7 @@ content-intelligence/
 │   │   │   │       ├── pagination.py         reads past page one of a paginated source
 │   │   │   │       ├── wayback.py            Wayback archive check + Save Page Now submission
 │   │   │   │       ├── wayback_lookup_cache.py  one archive.org lookup per URL per run, remembered across runs
+│   │   │   │       ├── archive_warnings.py   sources to fix before publishing
 │   │   │   │       ├── archive_jobs.py       which archiving passes are running, and how far along
 │   │   │   │       ├── archive_deferral.py   the captures and comparisons a review hands to archive_followup
 │   │   │   │       ├── archive_queue.py      URLs that did not finish archiving, kept until they do

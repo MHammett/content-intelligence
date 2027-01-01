@@ -324,6 +324,9 @@ pipeline:
   # after the review, in a process of its own, once archive.org is taking
   # requests (archive_followup). false does them inline, during the review.
   archive_followup: true
+  # A Windows notification when archiving finishes, waits on archive.org, or
+  # leaves sources that need you.
+  archive_notify: true
   # Keep fetched citation pages (page_store.sqlite under the history root) and
   # reuse one on the next run only when its origin answers 304 Not Modified.
   # Pages with no ETag/Last-Modified are fetched in full every run, as before.
