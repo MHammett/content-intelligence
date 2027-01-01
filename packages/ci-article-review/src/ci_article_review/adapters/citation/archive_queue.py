@@ -19,7 +19,8 @@ review's own sources, ``BACKLOG`` for back-fills nobody is waiting on;
 A row leaves the queue when its page is archived, or when nothing is gained by
 asking again (a non-public address, a permanent refusal). After
 ``MAX_ATTEMPTS`` real tries, or ``MAX_AGE_DAYS``, it is kept and marked
-``gave_up``, so it is still there to see. A try the breaker or the daily quota
+``gave_up``, so it is still there to see. A page the site blocks or says it does
+not have gets ``REFUSED_ATTEMPTS``. A try the breaker or the daily quota
 prevented is not counted.
 """
 
@@ -35,6 +36,10 @@ from . import draft_citations, resolver, wayback
 
 QUEUE_FILENAME = "archive_queue.sqlite"
 MAX_ATTEMPTS = 6
+#: Tries for a page the site blocks or says it does not have. One retry, because
+#: a single 404 has been a serving host's bad moment (eCFR, 2026-11-10).
+REFUSED_ATTEMPTS = 2
+_SITE_REFUSAL = "the site blocks archive.org or has no such page"
 MAX_AGE_DAYS = 30
 
 URGENT = 30
@@ -216,6 +221,20 @@ def remove(history_root, urls):
         db.executemany("DELETE FROM queue WHERE url = ?", [(u,) for u in urls])
 
 
+def _site_refused(wb):
+    """True when the capture failed on the site's own answer.
+
+    archive.org reports a blocking site as ``error:no-request``, a code it does
+    not document and spn-client leaves uncategorised, so the message is read too.
+    """
+    codes = (wb.get("submission_error_code"), wb.get("capture_error_code"))
+    if "error:not-found" in codes:
+        return True
+    return "error:no-request" in codes and "blocks access" in str(
+        wb.get("archive_outcome_detail")
+    )
+
+
 def unfinished(entry, *, compare=False):
     """What is left to do for a citation a pass has just worked on.
 
@@ -264,6 +283,8 @@ def unfinished(entry, *, compare=False):
                 wb.get("submission_failure_kind") == "rate_limited"
             ):
                 return "archive.org refused the request", _RATE_LIMITED_DELAY, False
+            if _site_refused(wb):
+                return _SITE_REFUSAL, _RATE_LIMITED_DELAY, True
             return "capture failed", _RATE_LIMITED_DELAY, True
         if outcome != wayback.ARCHIVE_ARCHIVED and (
             wb.get("archived") is False
@@ -300,7 +321,8 @@ def settle(history_root, url, item, entry):
         if counted:
             delay = min(delay * 2 ** max(attempts - 1, 0), _MAX_BACKOFF)
         age = now() - datetime.fromisoformat(row[1])
-        gave_up = attempts >= MAX_ATTEMPTS or age >= timedelta(days=MAX_AGE_DAYS)
+        limit = REFUSED_ATTEMPTS if reason == _SITE_REFUSAL else MAX_ATTEMPTS
+        gave_up = attempts >= limit or age >= timedelta(days=MAX_AGE_DAYS)
         # Always look the URL up again first: the capture may have landed.
         item = {**item, "lookup": True, "retry": True}
         item["wayback"] = dict(entry.get("wayback") or {})
