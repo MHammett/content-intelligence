@@ -10,14 +10,16 @@ starts a process: conftest replaces ``archive_followup.spawn``.
 """
 
 import json
+import os
 import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 import spn_client.client as engine
 from filelock import FileLock
 
-from ci_article_review import archive_followup, pipeline
+from ci_article_review import archive_followup, history_import, pipeline
 from ci_article_review.adapters.citation import (
     archive_deferral,
     archive_queue,
@@ -333,6 +335,29 @@ class TestSpawn:
         assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
         assert kwargs.get("creationflags") or kwargs.get("start_new_session")
         assert (tmp_path / "run_1_x_archive.log").exists()
+
+    @pytest.mark.parametrize("has_environment", [True, False])
+    def test_a_worktree_starts_the_main_checkouts_archiver(
+        self, tmp_path, monkeypatch, has_environment
+    ):
+        main = tmp_path / "main"
+        source = main / "packages/ci-article-review/src/ci_article_review"
+        source.mkdir(parents=True)
+        (source / "archive_followup.py").write_text("", encoding="utf-8")
+        inner = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+        python = main / ".venv" / inner
+        if has_environment:
+            python.parent.mkdir(parents=True)
+            python.write_text("", encoding="utf-8")
+        monkeypatch.setattr(
+            history_import, "checkout_roots", lambda: [tmp_path / "wt", main]
+        )
+        monkeypatch.setenv("PYTHONPATH", "worktree-src")
+        with patch.object(subprocess, "Popen") as popen:
+            REAL_SPAWN(tmp_path / "run_1_x_archive_work.json")
+        args, kwargs = popen.call_args
+        assert args[0][0] == (str(python) if has_environment else sys.executable)
+        assert ("PYTHONPATH" in kwargs["env"]) is not has_environment
 
     def test_a_failed_start_is_logged_with_the_command(self, tmp_path, caplog):
         work = tmp_path / "run_1_x_archive_work.json"
