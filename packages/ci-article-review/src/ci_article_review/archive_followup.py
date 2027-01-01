@@ -161,9 +161,35 @@ def resume(history_root):
     return pid
 
 
+def _interpreter():
+    """The Python a detached pass runs on: the main checkout's, from a worktree.
+
+    A worktree's archiver outlives the branch it was started from and works the
+    queue every checkout shares, on whatever that branch had. Anywhere else, or
+    where the main checkout has no environment or no archiver, this one's.
+    """
+    from . import history_import
+
+    roots = history_import.checkout_roots()
+    if len(roots) == 2:
+        main = roots[1]
+        python = (
+            main / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        )
+        module = main / "packages/ci-article-review/src/ci_article_review"
+        if python.is_file() and (module / "archive_followup.py").is_file():
+            return str(python)
+    return sys.executable
+
+
 def _detach(args, log_path):
-    cmd = [sys.executable, "-m", "ci_article_review.archive_followup", *args]
+    python = _interpreter()
+    cmd = [python, "-m", "ci_article_review.archive_followup", *args]
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    if python != sys.executable:
+        # Either would put this checkout's code back in front of the main one's.
+        env.pop("PYTHONPATH", None)
+        env.pop("VIRTUAL_ENV", None)
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = (
