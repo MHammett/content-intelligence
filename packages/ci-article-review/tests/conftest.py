@@ -13,6 +13,7 @@ import urllib3
 import spn_client.client as _spn_client_engine
 
 from ci_article_review import (
+    archive_notify,
     history,
     history_analytics,
     live_model_check,
@@ -204,6 +205,17 @@ def isolate_model_discovery_cache(_model_discovery_cache_dir, request, monkeypat
         "CACHE_PATH",
         _model_discovery_cache_dir / f"{unique}.json",
     )
+
+
+@pytest.fixture(autouse=True)
+def no_desktop_notifications(monkeypatch):
+    """No test puts a toast on the screen of whoever is running the suite.
+
+    Yields what would have been shown, as ``(title, body)`` pairs.
+    """
+    shown = []
+    monkeypatch.setattr(archive_notify, "_show", lambda *a: shown.append(a) or True)
+    return shown
 
 
 @pytest.fixture(autouse=True)

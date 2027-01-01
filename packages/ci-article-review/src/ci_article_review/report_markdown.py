@@ -18,6 +18,7 @@ a leaf: a tuple, a lookup and a pure function, importing nothing itself.
 
 import re
 
+from .adapters.citation import archive_warnings
 from .adapters.citation.disposition import DISPOSITIONS, disposition
 from .adapters.citation.wayback import lookup_was_rate_limited
 
@@ -3721,6 +3722,9 @@ def render_report_markdown(report):
             ledger=report.get("claim_ledger"),
         )
     )
+    if report.get("archive_warnings"):
+        lines += ["", "## Sources to fix before publishing", ""]
+        lines += [f"- {w}" for w in archive_warnings.lines(report["archive_warnings"])]
     lines.extend(_render_section_10(report.get("section_10_expansion", {})))
     lines.extend(_render_seo_suggestions(report.get("pre_analysis", {})))
     lines.extend(_render_seo_content_review(report.get("pre_analysis", {})))

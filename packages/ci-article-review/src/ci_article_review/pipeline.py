@@ -73,6 +73,7 @@ from . import history as hist
 from .history_analytics import resolve_history_root
 from . import checkout_freshness
 from . import consolidation
+from . import archive_notify
 from . import claim_status
 from . import handoff_gaps
 from . import reproducibility
@@ -103,7 +104,7 @@ from .analysis import seo_suggest
 from ci_core.llm import cost as cost_analysis
 from .analysis.webpage import build_handoff_from_url
 from . import fact_check_scope
-from .adapters.citation import draft_citations
+from .adapters.citation import archive_warnings, draft_citations
 from .adapters.citation import archive_deferral
 from .adapters.citation import archive_jobs
 from .adapters.citation import archive_queue
@@ -4752,6 +4753,17 @@ def run_draft_pipeline(
         unsent = _unsent_archive_note(citation_results, source_archive)
         if unsent is not None:
             report["archive_unsent"] = unsent
+        # Now, while the author can still change a source: pages that may not
+        # be archivable, and copies older than what is cited.
+        warnings = archive_warnings.find(
+            list(citation_results or []) + (report.get("source_archive") or []),
+            draft=handoff.get("draft") or corrected_draft,
+            links=pre_analysis.get("links"),
+        )
+        if warnings:
+            report["archive_warnings"] = warnings
+            for line in archive_warnings.lines(warnings):
+                log.warning(line)
 
     # With a deferral open the unfinished work is queued when the pass after
     # this review is started; without one, what was tried inline is.
@@ -6000,6 +6012,11 @@ def _print_draft_summary(
 
     # Section 10 — only on an --expand run. Silence otherwise: a line reading
     # "0 candidates" for a pass nobody asked for is worse than no line.
+    if report.get("archive_warnings"):
+        print(f"\nSources to fix before publishing: {len(report['archive_warnings'])}")
+        for line in archive_warnings.lines(report["archive_warnings"]):
+            print(f"  {line}")
+
     expansion = report.get("section_10_expansion") or {}
     if expansion:
         counts = {
@@ -6982,6 +6999,18 @@ def run_archive_only(
                 else "."
             )
         )
+    warnings = archive_warnings.find(results, draft=text)
+    if warnings:
+        print(f"\nSources to fix before publishing: {len(warnings)}")
+        for line in archive_warnings.lines(warnings):
+            print(f"  {line}")
+    # Somebody started this and has probably looked away: it can take an hour.
+    left = f"{queued} URL(s) still queued" if queued else "nothing left queued"
+    archive_notify.send(
+        f"Archive pass finished: {label}",
+        f"{left}; {len(warnings)} source(s) to check.",
+        enabled=config["pipeline"].get("archive_notify", True),
+    )
     if write_back and handoff is not None:
         from . import github_archive
 

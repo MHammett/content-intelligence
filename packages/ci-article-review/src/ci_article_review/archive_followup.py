@@ -51,7 +51,14 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from .adapters.citation import archive_jobs, archive_queue, resolver, wayback
+from . import archive_notify
+from .adapters.citation import (
+    archive_jobs,
+    archive_queue,
+    archive_warnings,
+    resolver,
+    wayback,
+)
 
 log = logging.getLogger("archive_followup")
 
@@ -445,7 +452,24 @@ def _known_pending(history_root):
     return pending
 
 
-def _work_batch(history_root, rows, job, settings, pending):
+def _notify_finished(history_root, label, failed, pipeline_cfg):
+    """Say an article's archiving is over, once none of its rows is waiting."""
+    rows = [r for r in archive_queue.rows(history_root) if r["label"] == label]
+    if any(not r["gave_up"] for r in rows):
+        return
+    failed = failed | {r["url"] for r in rows}
+    if failed:
+        body = f"{len(failed)} source(s) could not be archived and need you."
+    else:
+        body = "Every source has a snapshot."
+    archive_notify.send(
+        f"Archiving finished: {label}",
+        body,
+        enabled=pipeline_cfg.get("archive_notify", True),
+    )
+
+
+def _work_batch(history_root, rows, job, settings, pending, failures):
     """Archive one batch of queue rows and save what became of each."""
     groups = {}
     for row in rows:
@@ -468,17 +492,42 @@ def _work_batch(history_root, rows, job, settings, pending):
         try:
             entries = _archive(items, creds, pipeline_cfg, pending)
             _settle(history_root, items, entries)
+            for row, item, entry in zip(group, items, entries):
+                wanted = item.get("capture") or item.get("citation")
+                if row[5] and wanted and archive_warnings.unarchived(entry):
+                    failures.setdefault(row[5], set()).add(row[0])
             by_file = {}
             for item, entry in zip(items, entries):
                 if item.get("done_file"):
                     by_file.setdefault(item["done_file"], []).append(entry)
             for done_file, done_entries in by_file.items():
                 _record_done(Path(done_file), done_entries)
+            left = {
+                r["url"] for r in archive_queue.rows(history_root) if not r["gave_up"]
+            }
+            for label in sorted({row[5] for row in group if row[5]}):
+                # A URL waiting for another try has not failed yet.
+                failed = failures.get(label, set()) - left
+                _notify_finished(history_root, label, failed, pipeline_cfg)
         finally:
             wayback.close_lookup_cache()
 
 
-def _drain_while_due(history_root, job, sleep):
+def _tell_blocked(history_root, rows, settings):
+    """Say that archiving is waiting on archive.org."""
+    key = (rows[0][2], rows[0][3])
+    if key not in settings:
+        settings[key] = _settings(*key)
+    ready = len(archive_queue.due(history_root))
+    archive_notify.send(
+        "Archiving is waiting on archive.org",
+        f"It is refusing requests. {ready} URL(s) are ready and will go when it "
+        "lets up.",
+        enabled=settings[key][1].get("archive_notify", True),
+    )
+
+
+def _drain_while_due(history_root, job, sleep, state):
     """Work rows until none is due. False when the archiver has to stop."""
     settings = {}
     pending = None
@@ -499,13 +548,16 @@ def _drain_while_due(history_root, job, sleep):
                 job.update(phase=f"paused for {blocker['label'] or blocker['kind']}")
             sleep(_IDLE_SLEEP_SECONDS)
             continue
+        if wayback.rate_limited_out() and not state["told_blocked"]:
+            state["told_blocked"] = True
+            _tell_blocked(history_root, rows, settings)
         if not _wait_for_breaker(MAX_BREAKER_WAIT_SECONDS, sleep=sleep):
             log.warning("archive.org's breaker never closed; the queue keeps the work")
             return False
         _slow_down()
         if pending is None:
             pending = _known_pending(history_root)
-        _work_batch(history_root, rows, job, settings, pending)
+        _work_batch(history_root, rows, job, settings, pending, state["failures"])
         done += len(rows)
         waiting = sum(1 for r in archive_queue.rows(history_root) if not r["gave_up"])
         due = len(archive_queue.due(history_root))
@@ -546,6 +598,7 @@ def _lock_free(lock):
 
 
 def _drain_loop(history_root, lock, job, sleep, keep_waiting):
+    state = {"failures": {}, "told_blocked": False}
     """True once nothing is waiting; False when rows are left behind."""
     waited = 0.0
     while True:
@@ -555,7 +608,7 @@ def _drain_loop(history_root, lock, job, sleep, keep_waiting):
             log.info("Another archiver took the queue over")
             return False
         try:
-            carry_on = _drain_while_due(history_root, job, sleep)
+            carry_on = _drain_while_due(history_root, job, sleep, state)
         finally:
             lock.release()
         if not carry_on:
