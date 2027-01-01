@@ -1,6 +1,7 @@
 import functools
 import hashlib
 import importlib
+import itertools
 import logging
 import re
 import secrets
@@ -30,6 +31,7 @@ from ci_article_review import history_analytics
 from ci_article_review.prompt_date import dated
 
 from . import archive_deferral
+from . import archive_jobs
 from . import draft_citations
 from . import pagination
 from . import wayback
@@ -2817,7 +2819,15 @@ def _submit_one_per_url(
             submit_parallel,
         )
 
+    asked = itertools.count(1)
+
     def _submit_one(entry):
+        archive_jobs.progress(
+            "submit",
+            min(next(asked), len(targets)),
+            len(targets),
+            _archive_target(entry),
+        )
         try:
             sub = wayback.submit(
                 wayback.submission_url(_archive_target(entry)),

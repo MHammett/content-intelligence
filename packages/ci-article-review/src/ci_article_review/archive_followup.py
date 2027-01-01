@@ -1,4 +1,4 @@
-"""The archiving pass that runs after a review, slowly, in a process of its own.
+"""The background archiver: works the archiving queue, one instance at a time.
 
 Issue #497. A review hands its capture requests and snapshot comparisons to
 ``adapters.citation.archive_deferral`` instead of making them. When the review
@@ -6,32 +6,34 @@ has saved its report, ``spawn`` writes that work to
 ``run_N_<ts>_archive_work.json`` beside it and starts this module on it,
 detached, so ``ci-review`` exits as it always did.
 
-This process then:
+That process puts the work in ``archive_queue`` and then, if no archiver is
+running, becomes it. If one is, it exits: the running one picks the rows up.
+The archiver:
 
-1. takes ``archive_followup.lock`` under the history root, so two of these
-   never talk to archive.org at once (a second one waits its turn);
-2. waits while archive.org's machine-wide breaker is open, since a refused
+1. holds ``archive_followup.lock`` under the history root, so only one talks to
+   archive.org from the queue at once;
+2. takes ``BATCH_SIZE`` rows at a time, highest priority first, and saves each
+   batch's results before taking the next, so a bumped article goes next and a
+   killed process loses one batch at most;
+3. steps aside while a run somebody is waiting on (``--archive-only``) is
+   working at the same or a higher priority;
+4. waits while archive.org's machine-wide breaker is open, since a refused
    connection closes the address for about an hour;
-3. looks up the URLs the review could not, because archive.org was refusing
+5. looks up the URLs the review could not, because archive.org was refusing
    requests when it asked, so those are captured and compared like the rest;
-4. submits and compares at one request every ``REQUEST_INTERVAL_SECONDS``
-   instead of the review's three, polling capture jobs far longer than a
-   review can afford to;
-5. writes ``run_N_<ts>_archive_done.json`` beside the work file;
-6. drains ``archive_queue``: whatever did not finish, here or in any earlier
-   pass (``--archive-only`` included), is tried again until it is done, waiting
-   out the breaker and each row's delay.
+6. submits and compares at one request every ``REQUEST_INTERVAL_SECONDS``
+   instead of the review's three. A capture still running after
+   ``CAPTURE_POLL_SECONDS`` goes back in the queue with its job id;
+7. adds each result to ``run_N_<ts>_archive_done.json`` beside the work file.
 
 The queue is what survives this process. If it is killed, the machine restarts,
 or it reaches ``MAX_DRAIN_SECONDS``, the next ``ci-review`` run starts another
-one (``resume``).
+one (``resume``). ``ci-archive status`` says what it is doing.
 
-The next review does not need to read that file. A completed capture is kept
+The next review does not need to read the done file. A completed capture is kept
 in the shared lookup store as the URL's new answer and a comparison in its
 ``snapshot_matches`` table, so the next review reads both without asking
-archive.org. A capture still running when this pass gives up is listed in the
-done file, and the next follow-up asks archive.org about its job instead of
-submitting the page again.
+archive.org.
 
 Run by hand: ``python -m ci_article_review.archive_followup <work file>``, or
 ``--drain <history root>`` for the queue alone.
@@ -49,7 +51,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from .adapters.citation import archive_queue, resolver, wayback
+from .adapters.citation import archive_jobs, archive_queue, resolver, wayback
 
 log = logging.getLogger("archive_followup")
 
@@ -64,13 +66,16 @@ DRAIN_LOG_FILENAME = "archive_queue.log"
 #: wants; 20s is three a minute, the anonymous capture ceiling. Not a measured
 #: threshold: archive.org does not publish what closes an address.
 REQUEST_INTERVAL_SECONDS = 20.0
-#: How long the pass polls capture jobs it submitted. A review polls for 45s.
-CAPTURE_POLL_SECONDS = 30 * 60
+#: How long the archiver polls the captures of one batch. Short, so the next
+#: batch is chosen soon; what is still running is asked about again later.
+CAPTURE_POLL_SECONDS = 60
+#: URLs worked between one choice of what is most urgent and the next.
+BATCH_SIZE = 4
 #: How long to wait for archive.org's breaker to close before giving up.
 MAX_BREAKER_WAIT_SECONDS = 4 * 3600
-#: How long to wait for another follow-up to finish before giving up.
-MAX_LOCK_WAIT_SECONDS = 6 * 3600
 _POLL_SLEEP_SECONDS = 60
+#: How often the archiver looks again while it is idle or stepping aside.
+_IDLE_SLEEP_SECONDS = 15
 #: How long one process stays to drain the queue before leaving it to the next.
 MAX_DRAIN_SECONDS = 24 * 3600
 #: Rows queued by a review are left alone this long, for its own pass to take.
@@ -122,6 +127,12 @@ def resume(history_root):
     try:
         if not (
             archive_queue.exists(history_root) and archive_queue.next_due(history_root)
+        ):
+            return None
+        # One already sleeping until its next row is due holds no lock.
+        if any(
+            job["kind"] == archive_jobs.ARCHIVER
+            for job in archive_jobs.live(history_root)
         ):
             return None
         lock = FileLock(str(Path(history_root) / LOCK_FILENAME))
@@ -176,7 +187,7 @@ def _detach(args, log_path):
     return proc.pid
 
 
-_ITEM_FLAGS = ("capture", "compare", "lookup", "citation", "retry")
+_ITEM_FLAGS = ("capture", "compare", "lookup", "citation", "retry", "done_file")
 
 
 def _entry(item):
@@ -300,22 +311,15 @@ def _open(history_root, pipeline_cfg):
     )
 
 
-def _archive(items, creds, pipeline_cfg, history_root, done_path=None):
-    """Look up, capture and compare ``items``. Returns their entries."""
+def _archive(items, creds, pipeline_cfg, pending):
+    """Look up, capture and compare ``items``. Returns their entries.
+
+    ``pending`` is url -> ``{"job_id"}`` for captures already running; the
+    items' own job ids are added to it."""
     entries = [_entry(item) for item in items]
-    lookups = [e for e, i in zip(entries, items) if i.get("lookup")]
-    log.info(
-        "Archiving pass: %d lookup(s), %d capture(s), %d comparison(s) at one "
-        "request every %ss",
-        len(lookups),
-        sum(1 for i in items if i.get("capture")),
-        sum(1 for i in items if i.get("compare")),
-        REQUEST_INTERVAL_SECONDS,
-    )
     stale_days = pipeline_cfg.get("wayback_snapshot_stale_days")
     stale_days = None if stale_days is None else int(stale_days)
     # Job ids the queued items carry, taken before a lookup writes over them.
-    pending = _prior_pending(history_root, exclude=done_path)
     for entry, item in zip(entries, items):
         wb = item.get("wayback") or {}
         if item.get("retry") and wb.get("submission_job_id"):
@@ -339,10 +343,12 @@ def _archive(items, creds, pipeline_cfg, history_root, done_path=None):
         for e, i in zip(entries, items)
         if i.get("capture") or (i.get("lookup") and i.get("citation"))
     ]
+    # No history root: the caller read history once, into ``pending``, rather
+    # than parsing every saved report again for each batch.
     resolver._submit_missing_archives(
         captures,
         creds,
-        history_root,
+        None,
         pipeline_cfg.get("wayback_capture"),
         prior_pending=pending,
     )
@@ -361,67 +367,53 @@ def _settle(history_root, items, entries):
         url = resolver._archive_target(item)
         if archive_queue.settle(history_root, url, item, entry) == "gave_up":
             log.warning("Archiving queue: giving up on %s", url)
-    left = sum(1 for r in archive_queue.rows(history_root) if not r["gave_up"])
-    if left:
-        log.info("Archiving queue: %d URL(s) still to do", left)
+
+
+def _record_done(done_path, entries):
+    """Add ``entries`` to a review's done file, replacing any earlier answer
+    for the same URL."""
+    try:
+        done = json.loads(done_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        done = {"items": []}
+    rows = {resolver._archive_target(row): row for row in done.get("items") or []}
+    rows.update({resolver._archive_target(entry): entry for entry in entries})
+    done.update(
+        finished_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        work=done_path.name.replace(DONE_SUFFIX, WORK_SUFFIX),
+        breaker=wayback.breaker_summary(),
+        archive_org_requests=wayback.request_summary(),
+        items=list(rows.values()),
+    )
+    try:
+        done_path.write_text(json.dumps(done, indent=2), encoding="utf-8")
+    except OSError as exc:
+        log.warning("Could not write %s: %s", done_path, exc)
 
 
 def run(work_path, *, sleep=time.sleep):
-    """Do the deferred work in ``work_path``. Returns the done file's path, or
-    None when the work could not start (another pass held the lock, or the
-    breaker never closed); what it held is in the queue for a later pass."""
+    """Queue the deferred work in ``work_path`` and work what is due, unless an
+    archiver is already doing that. Does not wait for retries (``drain`` does).
+    Returns the done file's path, or None when no results were written; what it
+    held is in the queue."""
     work_path = Path(work_path)
     work = json.loads(work_path.read_text(encoding="utf-8"))
     history_root = Path(work["history_root"])
     done_path = work_path.with_name(work_path.name.replace(WORK_SUFFIX, DONE_SUFFIX))
-    creds, pipeline_cfg = _load_creds(work)
-
-    _open(history_root, pipeline_cfg)
-    lock = FileLock(str(history_root / LOCK_FILENAME))
-    try:
-        lock.acquire(timeout=MAX_LOCK_WAIT_SECONDS)
-    except Timeout:
-        log.warning("Another archiving pass held the lock too long; giving up")
-        return None
-    try:
-        items = work["items"]
-        kept = queueable(items)
-        archive_queue.put(
-            history_root,
-            kept,
-            config_dir=work["config_dir"],
-            publication=work["publication"],
-        )
-        if not _wait_for_breaker(MAX_BREAKER_WAIT_SECONDS, sleep=sleep):
-            log.warning("archive.org's breaker never closed; the queue keeps the work")
-            return None
-        _slow_down()
-        entries = _archive(items, creds, pipeline_cfg, history_root, done_path)
-        done = {
-            "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "work": work_path.name,
-            "breaker": wayback.breaker_summary(),
-            "archive_org_requests": wayback.request_summary(),
-            "items": entries,
-        }
-        done_path.write_text(json.dumps(done, indent=2), encoding="utf-8")
-        _settle(
-            history_root,
-            kept,
-            [e for e, i in zip(entries, items) if i in kept],
-        )
-        log.info("Archiving pass done: %s", done_path)
-        return done_path
-    finally:
-        lock.release()
-        wayback.close_lookup_cache()
+    archive_queue.put(
+        history_root,
+        [{**item, "done_file": str(done_path)} for item in work["items"]],
+        config_dir=work["config_dir"],
+        publication=work["publication"],
+        label=work_path.parent.name,
+    )
+    drain(history_root, sleep=sleep, wait=False)
+    return done_path if done_path.exists() else None
 
 
-def _drain_group(history_root, rows, config_dir, publication):
+def _settings(config_dir, publication):
     try:
-        creds, pipeline_cfg = _load_creds(
-            {"config_dir": config_dir, "publication": publication}
-        )
+        return _load_creds({"config_dir": config_dir, "publication": publication})
     except Exception as exc:  # noqa: BLE001 - a deleted config dir, say
         log.warning(
             "Could not read the config in %s (%s); archiving without "
@@ -429,58 +421,168 @@ def _drain_group(history_root, rows, config_dir, publication):
             config_dir,
             exc,
         )
-        creds, pipeline_cfg = None, {}
-    _open(history_root, pipeline_cfg)
+        return None, {}
+
+
+def _environment_gone():
+    """True when this process's own installation has been deleted under it, as
+    removing the git worktree it was started from does. Every request would then
+    fail and use up the rows' attempts."""
+    import certifi
+
+    return not (Path(__file__).exists() and Path(certifi.where()).exists())
+
+
+def _known_pending(history_root):
+    """Captures left running, according to saved reports and done files."""
     try:
+        pending = dict(resolver.build_pending_capture_index(history_root))
+    except Exception as exc:  # noqa: BLE001 - history is a convenience here
+        log.warning("Could not read prior Wayback capture jobs: %s", exc)
+        pending = {}
+    for url, prior in _prior_pending(history_root, exclude=None).items():
+        pending.setdefault(url, prior)
+    return pending
+
+
+def _work_batch(history_root, rows, job, settings, pending):
+    """Archive one batch of queue rows and save what became of each."""
+    groups = {}
+    for row in rows:
+        groups.setdefault((row[2], row[3]), []).append(row)
+    for (config_dir, publication), group in groups.items():
+        key = (config_dir, publication)
+        if key not in settings:
+            settings[key] = _settings(config_dir, publication)
+        creds, pipeline_cfg = settings[key]
+        wayback.enable_shared_rate_limit(
+            pipeline_cfg.get("wayback_shared_rate_limit", True)
+        )
+        wayback.open_lookup_cache(
+            history_root if pipeline_cfg.get("wayback_lookup_cache", True) else None
+        )
+        if job is not None:
+            labels = sorted({row[5] for row in group if row[5]})
+            job.update(phase="archiving", label=", ".join(labels), url=group[0][0])
+        items = [row[1] for row in group]
+        try:
+            entries = _archive(items, creds, pipeline_cfg, pending)
+            _settle(history_root, items, entries)
+            by_file = {}
+            for item, entry in zip(items, entries):
+                if item.get("done_file"):
+                    by_file.setdefault(item["done_file"], []).append(entry)
+            for done_file, done_entries in by_file.items():
+                _record_done(Path(done_file), done_entries)
+        finally:
+            wayback.close_lookup_cache()
+
+
+def _drain_while_due(history_root, job, sleep):
+    """Work rows until none is due. False when the archiver has to stop."""
+    settings = {}
+    pending = None
+    done = 0
+    while True:
+        if _environment_gone():
+            log.warning(
+                "This archiver's installation has been removed (a deleted git "
+                "worktree?); stopping. The next ci-review run restarts it."
+            )
+            return False
+        rows = archive_queue.due(history_root, limit=BATCH_SIZE)
+        if not rows:
+            return True
+        blocker = archive_jobs.blocking(history_root, rows[0][4])
+        if blocker is not None:
+            if job is not None:
+                job.update(phase=f"paused for {blocker['label'] or blocker['kind']}")
+            sleep(_IDLE_SLEEP_SECONDS)
+            continue
+        if not _wait_for_breaker(MAX_BREAKER_WAIT_SECONDS, sleep=sleep):
+            log.warning("archive.org's breaker never closed; the queue keeps the work")
+            return False
         _slow_down()
-        items = [item for _, item, _, _ in rows]
-        entries = _archive(items, creds, pipeline_cfg, history_root)
-        _settle(history_root, items, entries)
-    finally:
-        wayback.close_lookup_cache()
+        if pending is None:
+            pending = _known_pending(history_root)
+        _work_batch(history_root, rows, job, settings, pending)
+        done += len(rows)
+        waiting = sum(1 for r in archive_queue.rows(history_root) if not r["gave_up"])
+        due = len(archive_queue.due(history_root))
+        log.info("Archiving queue: %d URL(s) still to do", waiting)
+        if job is not None:
+            job.update(done=done, total=done + due)
 
 
-def drain(history_root, *, sleep=time.sleep):
+def drain(history_root, *, sleep=time.sleep, wait=True):
     """Work through the queue until nothing is waiting, or ``MAX_DRAIN_SECONDS``
-    of waiting has passed. Returns the number of rows still waiting."""
+    of waiting has passed; with ``wait=False``, only until nothing is due.
+    Returns the number of rows still waiting.
+
+    Returns at once when another archiver holds the lock: it takes whatever is
+    in the queue, rows added after it started included."""
     history_root = Path(history_root)
     lock = FileLock(str(history_root / LOCK_FILENAME))
+    wayback.reset_rate_limit_state()
+    wayback.enable_shared_rate_limit()
+    if not _lock_free(lock):
+        log.info("An archiver is already running; it will take the queue")
+    else:
+        with archive_jobs.register(history_root, archive_jobs.ARCHIVER) as job:
+            if _drain_loop(history_root, lock, job, sleep, wait):
+                return 0
+    left = sum(1 for r in archive_queue.rows(history_root) if not r["gave_up"])
+    log.info("Archiving queue: %d URL(s) left for a running or later pass", left)
+    return left
+
+
+def _lock_free(lock):
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        return False
+    lock.release()
+    return True
+
+
+def _drain_loop(history_root, lock, job, sleep, keep_waiting):
+    """True once nothing is waiting; False when rows are left behind."""
     waited = 0.0
     while True:
         try:
-            lock.acquire(timeout=MAX_LOCK_WAIT_SECONDS)
+            lock.acquire(timeout=0)
         except Timeout:
-            log.warning("Another archiving pass held the lock too long; giving up")
-            break
+            log.info("Another archiver took the queue over")
+            return False
         try:
-            rows = archive_queue.due(history_root)
-            if rows:
-                wayback.reset_rate_limit_state()
-                wayback.enable_shared_rate_limit()
-                if not _wait_for_breaker(MAX_BREAKER_WAIT_SECONDS, sleep=sleep):
-                    log.warning("archive.org's breaker never closed; giving up")
-                    break
-                groups = {}
-                for row in rows:
-                    groups.setdefault((row[2], row[3]), []).append(row)
-                for (config_dir, publication), group in groups.items():
-                    _drain_group(history_root, group, config_dir, publication)
-                continue
+            carry_on = _drain_while_due(history_root, job, sleep)
         finally:
             lock.release()
+        if not carry_on:
+            return False
         due = archive_queue.next_due(history_root)
         if due is None:
             log.info("Archiving queue: nothing waiting")
-            return 0
-        wait = max((due - archive_queue.now()).total_seconds(), 1.0)
+            return True
+        wait = (due - archive_queue.now()).total_seconds()
+        # Rows queued between the last look and the release: whoever added them
+        # saw the lock held and left them to this process.
+        if wait <= 0:
+            continue
+        if not keep_waiting:
+            return False
         if waited + wait > MAX_DRAIN_SECONDS:
-            break
+            return False
         log.info("Archiving queue: next try in %d min", wait // 60)
-        sleep(wait)
-        waited += wait
-    left = sum(1 for r in archive_queue.rows(history_root) if not r["gave_up"])
-    log.info("Archiving queue: %d URL(s) left for the next run to pick up", left)
-    return left
+        if job is not None:
+            job.update(phase=f"idle, next try at {due.astimezone():%H:%M}", url="")
+        # In short steps, so a row added or bumped meanwhile is not left until
+        # the old next time.
+        while wait > 0 and not archive_queue.due(history_root, limit=1):
+            step = min(max(wait, 1.0), _POLL_SLEEP_SECONDS)
+            sleep(step)
+            waited += step
+            wait -= step
 
 
 def main(argv=None):
@@ -502,10 +604,10 @@ def main(argv=None):
     if args.drain:
         drain(args.drain)
         return 0
-    done = run(args.work)
-    # Whatever this pass or an earlier one left unfinished.
+    run(args.work)
+    # Whatever is left, here or from an earlier pass, once it is due.
     drain(json.loads(Path(args.work).read_text(encoding="utf-8"))["history_root"])
-    return 0 if done else 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -413,6 +413,7 @@ def _load(
     handoff["document_source"] = {
         "kind": "github",
         "repo": repo_name,
+        "slug": slug,
         "ref": target.ref,
         "commit_sha": commit,
         "round": target.round,

@@ -11,6 +11,11 @@ breaker and request counts, no saved work), and Save Page Now's own queue only
 holds captures it has already accepted. SQLite, like the lookup store beside it,
 because several runs write at once.
 
+Rows are worked in priority order, then oldest first. ``URGENT`` is for an
+article someone is waiting to publish (``--archive-only``), ``REVIEW`` for a
+review's own sources, ``BACKLOG`` for back-fills nobody is waiting on;
+``ci-archive bump`` moves rows between them.
+
 A row leaves the queue when its page is archived, or when nothing is gained by
 asking again (a non-public address, a permanent refusal). After
 ``MAX_ATTEMPTS`` real tries, or ``MAX_AGE_DAYS``, it is kept and marked
@@ -32,6 +37,11 @@ QUEUE_FILENAME = "archive_queue.sqlite"
 MAX_ATTEMPTS = 6
 MAX_AGE_DAYS = 30
 
+URGENT = 30
+REVIEW = 20
+BACKLOG = 10
+PRIORITIES = {"urgent": URGENT, "review": REVIEW, "backlog": BACKLOG}
+
 #: Wait before trying again. A breaker is waited out separately, so this only
 #: keeps a refused URL from being asked about again straight away.
 _RATE_LIMITED_DELAY = timedelta(hours=1)
@@ -52,9 +62,17 @@ CREATE TABLE IF NOT EXISTS queue (
     not_before_utc TEXT NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     reason TEXT,
-    gave_up INTEGER NOT NULL DEFAULT 0
+    gave_up INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 20,
+    label TEXT
 )
 """
+#: Columns added after the first release of the queue. Their defaults keep an
+#: older checkout's ``INSERT``, which names its columns, working on the file.
+_ADDED_COLUMNS = {
+    "priority": "INTEGER NOT NULL DEFAULT 20",
+    "label": "TEXT",
+}
 
 
 def now():
@@ -70,6 +88,15 @@ def _connect(history_root):
     root.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(root / QUEUE_FILENAME, timeout=30)
     db.execute(_SCHEMA)
+    have = {row[1] for row in db.execute("PRAGMA table_info(queue)")}
+    for column, declaration in _ADDED_COLUMNS.items():
+        if column not in have:
+            try:
+                db.execute(f"ALTER TABLE queue ADD COLUMN {column} {declaration}")
+            except sqlite3.OperationalError as exc:
+                # Another process added it between the check and here.
+                if "duplicate column" not in str(exc):
+                    raise
     return db
 
 
@@ -77,12 +104,22 @@ def exists(history_root):
     return (Path(history_root) / QUEUE_FILENAME).is_file()
 
 
-def put(history_root, items, *, config_dir, publication, delay=timedelta()):
+def put(
+    history_root,
+    items,
+    *,
+    config_dir,
+    publication,
+    delay=timedelta(),
+    priority=REVIEW,
+    label=None,
+):
     """Add work items, keyed by the URL archive.org is asked about.
 
     An item already queued is merged: it keeps its attempt count and what it
-    knew, and gains any new flag. One that had been given up on starts over,
-    because a run asking for it again is a new reason to try.
+    knew, and gains any new flag. It keeps the higher of the two priorities.
+    One that had been given up on starts over, because a run asking for it
+    again is a new reason to try.
     """
     with closing(_connect(history_root)) as db, db:
         for item in items:
@@ -104,14 +141,18 @@ def put(history_root, items, *, config_dir, publication, delay=timedelta()):
                 }
             db.execute(
                 "INSERT INTO queue (url, item, config_dir, publication, "
-                "added_utc, not_before_utc) VALUES (?, ?, ?, ?, ?, ?) "
+                "added_utc, not_before_utc, priority, label) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(url) DO UPDATE SET item = excluded.item, "
                 "config_dir = excluded.config_dir, "
                 "publication = excluded.publication, "
                 "not_before_utc = excluded.not_before_utc, "
                 "attempts = CASE WHEN gave_up THEN 0 ELSE attempts END, "
                 "added_utc = CASE WHEN gave_up THEN excluded.added_utc "
-                "ELSE added_utc END, gave_up = 0",
+                "ELSE added_utc END, "
+                "priority = CASE WHEN gave_up THEN excluded.priority "
+                "ELSE max(priority, excluded.priority) END, "
+                "label = coalesce(excluded.label, label), gave_up = 0",
                 (
                     url,
                     json.dumps(merged),
@@ -119,19 +160,38 @@ def put(history_root, items, *, config_dir, publication, delay=timedelta()):
                     publication,
                     _stamp(now()),
                     _stamp(now() + delay),
+                    priority,
+                    label,
                 ),
             )
 
 
-def due(history_root):
-    """``(url, item, config_dir, publication)`` for every row ready to try."""
+def due(history_root, limit=None):
+    """``(url, item, config_dir, publication, priority, label)`` for rows ready
+    to try: highest priority first, then oldest."""
     with closing(_connect(history_root)) as db:
         rows = db.execute(
-            "SELECT url, item, config_dir, publication FROM queue "
-            "WHERE NOT gave_up AND not_before_utc <= ? ORDER BY added_utc, url",
-            (_stamp(now()),),
+            "SELECT url, item, config_dir, publication, priority, label "
+            "FROM queue WHERE NOT gave_up AND not_before_utc <= ? "
+            "ORDER BY priority DESC, added_utc, url LIMIT ?",
+            (_stamp(now()), -1 if limit is None else limit),
         ).fetchall()
-    return [(url, json.loads(item), cfg, pub) for url, item, cfg, pub in rows]
+    return [(url, json.loads(item), *rest) for url, item, *rest in rows]
+
+
+def bump(history_root, match, priority=URGENT):
+    """Set the priority of every row whose label or URL contains ``match``, and
+    make it due now. A row that had been given up on starts over. Returns the
+    number of rows changed."""
+    with closing(_connect(history_root)) as db, db:
+        changed = db.execute(
+            "UPDATE queue SET priority = ?, not_before_utc = ?, "
+            "attempts = CASE WHEN gave_up THEN 0 ELSE attempts END, gave_up = 0 "
+            "WHERE instr(lower(coalesce(label, '')), lower(?)) "
+            "OR instr(lower(url), lower(?))",
+            (priority, _stamp(now()), match, match),
+        )
+        return changed.rowcount
 
 
 def next_due(history_root):
@@ -225,7 +285,9 @@ def settle(history_root, url, item, entry):
     """Remove a row that is finished, or schedule its next try."""
     left = unfinished(entry, compare=item.get("compare", False))
     with closing(_connect(history_root)) as db, db:
-        if left is None:
+        # A URL only the link check cited, or only to compare, gets one try:
+        # it was never going to be captured.
+        if left is None or not (item.get("capture") or item.get("citation")):
             db.execute("DELETE FROM queue WHERE url = ?", (url,))
             return None
         reason, delay, counted = left
